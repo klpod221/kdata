@@ -1,0 +1,13 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    uses: klpod221/.github/.github/workflows/rust-ci.yml@main
+    with:
+      xtask-cmd: arch
+      run-clippy: true

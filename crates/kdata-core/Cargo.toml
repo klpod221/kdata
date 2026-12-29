@@ -1,0 +1,27 @@
+[package]
+name = "kdata-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+klpod221-vault = { version = "0.4.0", features = ["keychain"] }
+log.workspace = true
+rusqlite = { version = "0.35", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+tokio-postgres-rustls = "0.13"
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots = "0.26"
+
+[dev-dependencies]
+tempfile = "3"

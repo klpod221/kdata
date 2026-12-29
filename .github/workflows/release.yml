@@ -1,0 +1,23 @@
+name: Release KData App
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: klpod221/.github/.github/workflows/gpui-release.yml@main
+    with:
+      app-name: KData
+      bin-name: kdata
+      app-package: kdata-app
+      flatpak-app-id: com.klpod221.KData
+      enable-aur: true
+      aur-repos: '["kdata","kdata-bin"]'
+    secrets: inherit
