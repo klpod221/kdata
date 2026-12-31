@@ -10,7 +10,7 @@ async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 futures-util = "0.3"
-klpod221-vault = { version = "0.4.0", features = ["keychain"] }
+klpod221-vault = { version = "0.5.0", features = ["keychain"] }
 log.workspace = true
 mongodb = "3.2"
 mysql_async = { version = "0.36", default-features = false, features = ["minimal-rust"] }

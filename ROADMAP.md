@@ -41,7 +41,7 @@ Full product roadmap from `v0.1.0` to `v1.0.0` and beyond.
 
 ## `v0.4.0` — Productivity, Schema Tools & Import/Export
 
-- [ ] Schema-aware SQL autocomplete popup (tracked for `klpod221-kit` `0.5.0` `CodeEditor`)
+- [x] Schema-aware SQL autocomplete popup (`klpod221-kit` `0.5.0` `CodeEditor`)
 - [x] SQL Formatter & parameterized queries (`:param` prompt dialog)
 - [x] Saved Queries / Snippets & Command Palette (`Ctrl+K`)
 - [x] DDL Viewer (`CREATE TABLE ...` / Redis key info / MongoDB indexes)

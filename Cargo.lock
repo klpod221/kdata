@@ -3818,9 +3818,9 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "klpod221-core"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd9d8416cc1e509bb91779c37e2158ec4549c0c4f33f6bf5d0a0d6533ffae7cb"
+checksum = "c1d51da6a66f366fa92ab5eb12594fb4e2a764b03ac1cbee84d67610fba600a0"
 dependencies = [
  "dirs 5.0.1",
  "reqwest",
@@ -3835,9 +3835,9 @@ dependencies = [
 
 [[package]]
 name = "klpod221-gpui"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee420cd1ce83bd702e329015bc4cc6e93f245034aa4205ba502743a63324ef91"
+checksum = "57af815b50e38adfe7bba1832248c64037810e0f47d5b7a08f47c26b03cf0c1d"
 dependencies = [
  "async-channel",
  "gpui",
@@ -3847,9 +3847,9 @@ dependencies = [
 
 [[package]]
 name = "klpod221-ui"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60f3a07f503cdfe18101baabaa87f72a3ebbfb0097329d855497c8ac639ae9ed"
+checksum = "0c975489e157284c407abbace9106c80c370b79082e7fd05795375de4a3d8c43"
 dependencies = [
  "gpui",
  "parking_lot",
@@ -3860,9 +3860,9 @@ dependencies = [
 
 [[package]]
 name = "klpod221-vault"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9691ea400689c7dd1261b386865c8a7b89a121cb9b8ac3511ab514a8542052b3"
+checksum = "01aad43da73a7ca36b2975d80657d3cc441b3ead57aad06dde3209bb9b4f4f5f"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::Utc;
 use gpui::prelude::FluentBuilder;
@@ -9,9 +10,10 @@ use gpui::{
     div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, Styled, Window,
 };
+use kdata_core::complete::{complete_query, SuggestionKind};
 use kdata_core::format::format_sql;
 use kdata_core::models::{
-    EngineKind, QueryHistoryEntry, QueryResult, SavedQuery, TableTarget,
+    EngineKind, QueryHistoryEntry, QueryResult, SavedQuery, SchemaNode, TableTarget,
 };
 use kdata_core::params::{bind_sql_params, extract_sql_params};
 use kdata_core::safety::{DangerWarning, inspect_sql_danger};
@@ -19,12 +21,15 @@ use kdata_core::transfer::{ExportFormat, export_query_result};
 use klpod221_ui::theme::Theme;
 use klpod221_ui::ui::badge::Badge;
 use klpod221_ui::ui::button::Button;
-use klpod221_ui::ui::code_editor::CodeEditor;
+use klpod221_ui::ui::code_editor::{
+    CodeEditor, CompletionItem, CompletionKind, CompletionProvider, CompletionResult,
+};
 use klpod221_ui::ui::data_table::{DataCell, DataColumn, DataTable, DataTableAction};
 use klpod221_ui::ui::modal::Modal;
 use klpod221_ui::ui::size::ControlSize;
 use klpod221_ui::ui::text_input::TextInput;
 use klpod221_ui::ui::toast::ToastKind;
+use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -32,6 +37,40 @@ use crate::state::AppStoreHandle;
 use crate::ui::cell_inspector::{InspectedCell, render_cell_inspector};
 
 type PendingParams = (String, Vec<(String, Entity<TextInput>)>);
+
+fn build_completion_provider(
+    snapshot: Arc<Mutex<(EngineKind, Vec<SchemaNode>)>>,
+) -> CompletionProvider {
+    Arc::new(move |ctx| {
+        let (engine, schema) = snapshot.lock().clone();
+        let suggestions = complete_query(ctx.text, ctx.cursor_byte, engine, &schema);
+        let items = suggestions
+            .into_iter()
+            .map(|s| {
+                let kind = match s.kind {
+                    SuggestionKind::Keyword | SuggestionKind::Operator => CompletionKind::Keyword,
+                    SuggestionKind::Table => CompletionKind::Table,
+                    SuggestionKind::View => CompletionKind::View,
+                    SuggestionKind::Column => CompletionKind::Column,
+                    SuggestionKind::Function => CompletionKind::Function,
+                    SuggestionKind::Schema => CompletionKind::Schema,
+                    SuggestionKind::Command => CompletionKind::Command,
+                };
+                let mut item = CompletionItem::new(s.label.clone(), kind)
+                    .insert_text(s.insert_text)
+                    .sort_text(format!("{:02}_{}", s.sort_priority, s.label));
+                if let Some(detail) = s.detail {
+                    item = item.detail(detail);
+                }
+                item
+            })
+            .collect();
+        CompletionResult {
+            items,
+            incomplete: false,
+        }
+    })
+}
 
 pub struct QueryTab {
     pub id: String,
@@ -64,7 +103,39 @@ impl QueryTab {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| CodeEditor::new(&initial_sql, "query.sql", cx));
+        let store = AppStoreHandle::get(cx);
+        let initial_state = {
+            let s = store.read(cx);
+            let engine = s
+                .connections
+                .iter()
+                .find(|c| c.id == connection_id)
+                .map(|c| c.engine)
+                .unwrap_or(EngineKind::Sqlite);
+            let schema = s.schema_trees.get(&connection_id).cloned().unwrap_or_default();
+            (engine, schema)
+        };
+        let schema_snapshot = Arc::new(Mutex::new(initial_state));
+        let obs_snapshot = schema_snapshot.clone();
+        let obs_conn_id = connection_id.clone();
+        cx.observe(&store, move |_this, store, cx| {
+            let s = store.read(cx);
+            let engine = s
+                .connections
+                .iter()
+                .find(|c| c.id == obs_conn_id)
+                .map(|c| c.engine)
+                .unwrap_or(EngineKind::Sqlite);
+            let schema = s.schema_trees.get(&obs_conn_id).cloned().unwrap_or_default();
+            *obs_snapshot.lock() = (engine, schema);
+        })
+        .detach();
+
+        let editor = cx.new(|cx| {
+            CodeEditor::new(&initial_sql, "query.sql", cx)
+                .with_completion_triggers(vec!['.', '$'])
+                .with_completion_provider(build_completion_provider(schema_snapshot))
+        });
         let ent = cx.entity().clone();
         let grid = cx.new(|cx| {
             DataTable::new(Vec::new(), Vec::new(), cx)
