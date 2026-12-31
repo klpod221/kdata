@@ -9,7 +9,8 @@ use gpui::{
 };
 use kdata_core::driver::connect_driver;
 use kdata_core::models::{
-    ConnectionConfig, ConnectionSecret, EngineKind, EnvironmentTag, SslMode,
+    ConnectionConfig, ConnectionSecret, EngineKind, EnvironmentTag, SshAuthKind, SshConfig,
+    SslMode,
 };
 use kdata_core::uri::parse_connection_uri;
 use klpod221_ui::theme::Theme;
@@ -28,6 +29,8 @@ pub struct ConnectionModal {
     ssl_mode: SslMode,
     env_tag: EnvironmentTag,
     read_only: bool,
+    ssh_enabled: bool,
+    ssh_auth_kind: SshAuthKind,
     uri_input: Entity<TextInput>,
     name_input: Entity<TextInput>,
     host_input: Entity<TextInput>,
@@ -35,6 +38,13 @@ pub struct ConnectionModal {
     db_input: Entity<TextInput>,
     user_input: Entity<TextInput>,
     pass_input: Entity<TextInput>,
+    ca_input: Entity<TextInput>,
+    ssh_host_input: Entity<TextInput>,
+    ssh_port_input: Entity<TextInput>,
+    ssh_user_input: Entity<TextInput>,
+    ssh_pass_input: Entity<TextInput>,
+    ssh_key_input: Entity<TextInput>,
+    ssh_passphrase_input: Entity<TextInput>,
     test_status: Option<(bool, String)>,
     testing: bool,
 }
@@ -42,9 +52,9 @@ pub struct ConnectionModal {
 impl ConnectionModal {
     pub fn new(existing: Option<ConnectionConfig>, cx: &mut Context<Self>) -> Self {
         let store = AppStoreHandle::get(cx);
-        let saved_pass = existing
+        let saved_secret = existing
             .as_ref()
-            .map(|c| store.read(cx).vault.lock().load_secret(&c.id).password)
+            .map(|c| store.read(cx).vault.lock().load_secret(&c.id))
             .unwrap_or_default();
 
         let engine = existing
@@ -60,10 +70,11 @@ impl ConnectionModal {
             .map(|c| c.env_tag)
             .unwrap_or(EnvironmentTag::Local);
         let read_only = existing.as_ref().map(|c| c.read_only).unwrap_or(false);
+        let ssh = existing.as_ref().map(|c| c.ssh.clone()).unwrap_or_default();
 
         let uri_input = cx.new(|cx| {
             TextInput::new(
-                "postgres://user:pass@localhost:5432/db or sqlite:///path/to.db",
+                "postgres://... | mysql://... | mssql://... | sqlite:///path.db",
                 cx,
             )
             .size(ControlSize::Sm)
@@ -102,17 +113,60 @@ impl ConnectionModal {
             t
         });
         let user_input = cx.new(|cx| {
-            let mut t = TextInput::new("postgres", cx).size(ControlSize::Sm);
+            let mut t = TextInput::new("postgres / root / sa", cx).size(ControlSize::Sm);
             if let Some(c) = &existing {
                 t.set_value(&c.username, cx);
             }
             t
         });
         let pass_input = cx.new(|cx| {
-            let mut t = TextInput::new("Password", cx).size(ControlSize::Sm).password(true);
-            if !saved_pass.is_empty() {
-                t.set_value(&saved_pass, cx);
+            let mut t = TextInput::new("Password", cx)
+                .size(ControlSize::Sm)
+                .password(true);
+            if !saved_secret.password.is_empty() {
+                t.set_value(&saved_secret.password, cx);
             }
+            t
+        });
+        let ca_input = cx.new(|cx| {
+            let mut t = TextInput::new("Optional CA cert PEM path", cx).size(ControlSize::Sm);
+            if let Some(c) = &existing {
+                t.set_value(&c.ssl_ca_path, cx);
+            }
+            t
+        });
+        let ssh_host_input = cx.new(|cx| {
+            let mut t = TextInput::new("bastion.example.com", cx).size(ControlSize::Sm);
+            t.set_value(&ssh.host, cx);
+            t
+        });
+        let ssh_port_input = cx.new(|cx| {
+            let mut t = TextInput::new("22", cx).size(ControlSize::Sm);
+            t.set_value(if ssh.port == 0 { "22".to_string() } else { ssh.port.to_string() }, cx);
+            t
+        });
+        let ssh_user_input = cx.new(|cx| {
+            let mut t = TextInput::new("ubuntu", cx).size(ControlSize::Sm);
+            t.set_value(&ssh.username, cx);
+            t
+        });
+        let ssh_pass_input = cx.new(|cx| {
+            let mut t = TextInput::new("SSH Password", cx)
+                .size(ControlSize::Sm)
+                .password(true);
+            t.set_value(&saved_secret.ssh_password, cx);
+            t
+        });
+        let ssh_key_input = cx.new(|cx| {
+            let mut t = TextInput::new("~/.ssh/id_ed25519", cx).size(ControlSize::Sm);
+            t.set_value(&ssh.private_key_path, cx);
+            t
+        });
+        let ssh_passphrase_input = cx.new(|cx| {
+            let mut t = TextInput::new("Key passphrase (optional)", cx)
+                .size(ControlSize::Sm)
+                .password(true);
+            t.set_value(&saved_secret.ssh_passphrase, cx);
             t
         });
 
@@ -122,6 +176,8 @@ impl ConnectionModal {
             ssl_mode,
             env_tag,
             read_only,
+            ssh_enabled: ssh.enabled,
+            ssh_auth_kind: ssh.auth_kind,
             uri_input,
             name_input,
             host_input,
@@ -129,6 +185,13 @@ impl ConnectionModal {
             db_input,
             user_input,
             pass_input,
+            ca_input,
+            ssh_host_input,
+            ssh_port_input,
+            ssh_user_input,
+            ssh_pass_input,
+            ssh_key_input,
+            ssh_passphrase_input,
             test_status: None,
             testing: false,
         }
@@ -143,13 +206,24 @@ impl ConnectionModal {
             .trim()
             .parse::<u16>()
             .unwrap_or_else(|_| self.engine.default_port());
+        let ssh_port = self
+            .ssh_port_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(22);
         let db = self.db_input.read(cx).value().trim().to_string();
         let raw_name = self.name_input.read(cx).value().trim().to_string();
         let name = if raw_name.is_empty() {
             if self.engine == EngineKind::Sqlite {
                 "SQLite DB".to_string()
             } else {
-                format!("{} ({})", self.engine.label(), self.host_input.read(cx).value().trim())
+                format!(
+                    "{} ({})",
+                    self.engine.label(),
+                    self.host_input.read(cx).value().trim()
+                )
             }
         } else {
             raw_name
@@ -168,6 +242,15 @@ impl ConnectionModal {
             database: db,
             username: self.user_input.read(cx).value().trim().to_string(),
             ssl_mode: self.ssl_mode,
+            ssl_ca_path: self.ca_input.read(cx).value().trim().to_string(),
+            ssh: SshConfig {
+                enabled: self.ssh_enabled,
+                host: self.ssh_host_input.read(cx).value().trim().to_string(),
+                port: ssh_port,
+                username: self.ssh_user_input.read(cx).value().trim().to_string(),
+                auth_kind: self.ssh_auth_kind,
+                private_key_path: self.ssh_key_input.read(cx).value().trim().to_string(),
+            },
             env_tag: self.env_tag,
             read_only: self.read_only,
             created_at_unix: now,
@@ -175,6 +258,8 @@ impl ConnectionModal {
         };
         let sec = ConnectionSecret {
             password: self.pass_input.read(cx).value().to_string(),
+            ssh_password: self.ssh_pass_input.read(cx).value().to_string(),
+            ssh_passphrase: self.ssh_passphrase_input.read(cx).value().to_string(),
         };
         (cfg, sec)
     }
@@ -188,12 +273,19 @@ impl ConnectionModal {
                 self.name_input.update(cx, |t, cx| t.set_value(&cfg.name, cx));
                 self.host_input.update(cx, |t, cx| t.set_value(&cfg.host, cx));
                 self.port_input.update(cx, |t, cx| {
-                    let s = if cfg.port > 0 { cfg.port.to_string() } else { String::new() };
+                    let s = if cfg.port > 0 {
+                        cfg.port.to_string()
+                    } else {
+                        String::new()
+                    };
                     t.set_value(&s, cx);
                 });
-                self.db_input.update(cx, |t, cx| t.set_value(&cfg.database, cx));
-                self.user_input.update(cx, |t, cx| t.set_value(&cfg.username, cx));
-                self.pass_input.update(cx, |t, cx| t.set_value(&sec.password, cx));
+                self.db_input
+                    .update(cx, |t, cx| t.set_value(&cfg.database, cx));
+                self.user_input
+                    .update(cx, |t, cx| t.set_value(&cfg.username, cx));
+                self.pass_input
+                    .update(cx, |t, cx| t.set_value(&sec.password, cx));
                 self.test_status = Some((true, "URI parsed successfully".to_string()));
             }
             Err(err) => {
@@ -233,15 +325,23 @@ impl ConnectionModal {
         .detach();
     }
 
-    fn pick_sqlite_file(&mut self, cx: &mut Context<Self>) {
+    fn pick_file_into(
+        target: Entity<TextInput>,
+        title: &'static str,
+        exts: &'static [&'static str],
+        set_name: bool,
+        cx: &mut Context<Self>,
+    ) {
         let rt = AppStoreHandle::get(cx).read(cx).rt.clone();
         cx.spawn(async move |this, cx| {
             let picked = rt
                 .spawn(async move {
-                    tokio::task::spawn_blocking(|| {
-                        rfd::FileDialog::new()
-                            .add_filter("SQLite", &["db", "sqlite", "sqlite3"])
-                            .pick_file()
+                    tokio::task::spawn_blocking(move || {
+                        let mut dlg = rfd::FileDialog::new();
+                        if !exts.is_empty() {
+                            dlg = dlg.add_filter(title, exts);
+                        }
+                        dlg.pick_file()
                     })
                     .await
                     .ok()
@@ -259,8 +359,8 @@ impl ConnectionModal {
                     .unwrap_or("SQLite DB")
                     .to_string();
                 let _ = this.update(cx, |modal, cx| {
-                    modal.db_input.update(cx, |t, cx| t.set_value(&path_str, cx));
-                    if modal.name_input.read(cx).value().trim().is_empty() {
+                    target.update(cx, |t, cx| t.set_value(&path_str, cx));
+                    if set_name && modal.name_input.read(cx).value().trim().is_empty() {
                         modal.name_input.update(cx, |t, cx| t.set_value(&name, cx));
                     }
                     cx.notify();
@@ -295,6 +395,8 @@ impl Render for ConnectionModal {
         let env_tag = self.env_tag;
         let ssl_mode = self.ssl_mode;
         let read_only = self.read_only;
+        let ssh_enabled = self.ssh_enabled;
+        let ssh_auth = self.ssh_auth_kind;
         let title = if self.editing_id.is_some() {
             "Edit Connection"
         } else {
@@ -309,7 +411,6 @@ impl Render for ConnectionModal {
             .iter()
             .map(|kind| {
                 let k = *kind;
-                let active = engine == k;
                 let ent = self_ent.clone();
                 let mut btn =
                     Button::new(SharedString::from(format!("eng-{}", k.as_str())), k.label())
@@ -325,7 +426,7 @@ impl Render for ConnectionModal {
                                 cx.notify();
                             });
                         });
-                if active {
+                if engine == k {
                     btn = btn.primary();
                 }
                 btn
@@ -377,16 +478,23 @@ impl Render for ConnectionModal {
             .collect();
 
         let ent_parse = self_ent.clone();
-        let ent_pick = self_ent.clone();
+        let ent_pick_db = self_ent.clone();
+        let ent_pick_ca = self_ent.clone();
+        let ent_pick_key = self_ent.clone();
         let ent_ro = self_ent.clone();
+        let ent_ssh_toggle = self_ent.clone();
+        let ent_ssh_pw = self_ent.clone();
+        let ent_ssh_key = self_ent.clone();
         let ent_test = self_ent.clone();
         let ent_save = self_ent.clone();
+        let db_input_for_pick = self.db_input.clone();
+        let ca_input_for_pick = self.ca_input.clone();
+        let key_input_for_pick = self.ssh_key_input.clone();
 
         let body = div()
             .flex()
             .flex_col()
             .gap_3()
-            // Quick URI Paste
             .child(
                 div()
                     .flex()
@@ -414,7 +522,6 @@ impl Render for ConnectionModal {
                             ),
                     ),
             )
-            // Engine selector
             .child(
                 div()
                     .flex()
@@ -428,7 +535,7 @@ impl Render for ConnectionModal {
                             .child("Engine"),
                     )
                     .child(div().flex().flex_wrap().gap_1p5().children(engine_buttons))
-                    .when(!engine.is_implemented_v01(), |el| {
+                    .when(!engine.is_implemented(), |el| {
                         el.child(
                             div()
                                 .mt_1()
@@ -441,7 +548,7 @@ impl Render for ConnectionModal {
                                         .text_xs()
                                         .text_color(c.text_muted)
                                         .child(format!(
-                                            "{} driver is scheduled on ROADMAP.md (v0.2 / v0.3).",
+                                            "{} driver is scheduled on ROADMAP.md (v0.3.0).",
                                             engine.label()
                                         )),
                                 ),
@@ -462,7 +569,15 @@ impl Render for ConnectionModal {
                                 .icon("folder-open")
                                 .size(ControlSize::Sm)
                                 .on_click(move |_, cx| {
-                                    ent_pick.update(cx, |this, cx| this.pick_sqlite_file(cx));
+                                    ent_pick_db.update(cx, |_this, cx| {
+                                        Self::pick_file_into(
+                                            db_input_for_pick.clone(),
+                                            "SQLite",
+                                            &["db", "sqlite", "sqlite3"],
+                                            true,
+                                            cx,
+                                        );
+                                    });
                                 }),
                         ),
                     cx,
@@ -487,10 +602,176 @@ impl Render for ConnectionModal {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
                         .child(div().text_xs().text_color(c.text_secondary).child("SSL:"))
                         .children(ssl_buttons),
+                )
+                .when(ssl_mode != SslMode::Disable, |el| {
+                    el.child(field_row(
+                        "Custom CA Certificate (optional)",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(self.ca_input.clone()))
+                            .child(
+                                Button::new("pick-ca", "Browse")
+                                    .icon("folder-open")
+                                    .size(ControlSize::Sm)
+                                    .on_click(move |_, cx| {
+                                        ent_pick_ca.update(cx, |_this, cx| {
+                                            Self::pick_file_into(
+                                                ca_input_for_pick.clone(),
+                                                "CA Certificate",
+                                                &["pem", "crt", "cer"],
+                                                false,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                        cx,
+                    ))
+                })
+                // SSH Tunnel
+                .child(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(c.border_subtle)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c.text_secondary)
+                                        .child("SSH Tunnel"),
+                                )
+                                .child(
+                                    Button::new(
+                                        "toggle-ssh",
+                                        if ssh_enabled { "Enabled" } else { "Disabled" },
+                                    )
+                                    .icon("shield")
+                                    .size(ControlSize::Xs)
+                                    .active(ssh_enabled)
+                                    .on_click(move |_, cx| {
+                                        ent_ssh_toggle.update(cx, |this, cx| {
+                                            this.ssh_enabled = !this.ssh_enabled;
+                                            cx.notify();
+                                        });
+                                    }),
+                                ),
+                        )
+                        .when(ssh_enabled, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().child(field_row(
+                                            "SSH Host",
+                                            self.ssh_host_input.clone(),
+                                            cx,
+                                        )),
+                                    )
+                                    .child(
+                                        div().w(px(90.0)).child(field_row(
+                                            "Port",
+                                            self.ssh_port_input.clone(),
+                                            cx,
+                                        )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().child(field_row(
+                                            "SSH Username",
+                                            self.ssh_user_input.clone(),
+                                            cx,
+                                        )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .pt_4()
+                                            .child(
+                                                Button::new("ssh-auth-pw", "Password")
+                                                    .size(ControlSize::Xs)
+                                                    .active(ssh_auth == SshAuthKind::Password)
+                                                    .on_click(move |_, cx| {
+                                                        ent_ssh_pw.update(cx, |this, cx| {
+                                                            this.ssh_auth_kind = SshAuthKind::Password;
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("ssh-auth-key", "Private Key")
+                                                    .size(ControlSize::Xs)
+                                                    .active(ssh_auth == SshAuthKind::PrivateKey)
+                                                    .on_click(move |_, cx| {
+                                                        ent_ssh_key.update(cx, |this, cx| {
+                                                            this.ssh_auth_kind =
+                                                                SshAuthKind::PrivateKey;
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .when(ssh_auth == SshAuthKind::Password, |el| {
+                                el.child(field_row("SSH Password", self.ssh_pass_input.clone(), cx))
+                            })
+                            .when(ssh_auth == SshAuthKind::PrivateKey, |el| {
+                                el.child(field_row(
+                                    "Private Key Path",
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_1().child(self.ssh_key_input.clone()))
+                                        .child(
+                                            Button::new("pick-ssh-key", "Browse")
+                                                .icon("key")
+                                                .size(ControlSize::Sm)
+                                                .on_click(move |_, cx| {
+                                                    ent_pick_key.update(cx, |_this, cx| {
+                                                        Self::pick_file_into(
+                                                            key_input_for_pick.clone(),
+                                                            "SSH Key",
+                                                            &[],
+                                                            false,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }),
+                                        ),
+                                    cx,
+                                ))
+                                .child(field_row(
+                                    "Key Passphrase",
+                                    self.ssh_passphrase_input.clone(),
+                                    cx,
+                                ))
+                            })
+                        }),
                 )
             })
             .child(
@@ -536,12 +817,19 @@ impl Render for ConnectionModal {
             .items_center()
             .justify_between()
             .child(
-                Button::new("conn-test", if self.testing { "Testing..." } else { "Test Connection" })
-                    .icon("plug-zap")
-                    .size(ControlSize::Sm)
-                    .on_click(move |_, cx| {
-                        ent_test.update(cx, |this, cx| this.test_connection(cx));
-                    }),
+                Button::new(
+                    "conn-test",
+                    if self.testing {
+                        "Testing..."
+                    } else {
+                        "Test Connection"
+                    },
+                )
+                .icon("plug-zap")
+                .size(ControlSize::Sm)
+                .on_click(move |_, cx| {
+                    ent_test.update(cx, |this, cx| this.test_connection(cx));
+                }),
             )
             .child(
                 div()
@@ -573,7 +861,7 @@ impl Render for ConnectionModal {
                     ),
             );
 
-        Modal::new(title, px(560.0), px(680.0), body)
+        Modal::new(title, px(600.0), px(740.0), body)
             .icon("database")
             .footer(footer)
             .on_close(move |_, cx| {

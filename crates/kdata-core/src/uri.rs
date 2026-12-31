@@ -6,9 +6,11 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::error::{KDataError, Result};
-use crate::models::{ConnectionConfig, ConnectionSecret, EngineKind, EnvironmentTag, SslMode};
+use crate::models::{
+    ConnectionConfig, ConnectionSecret, EngineKind, EnvironmentTag, SshConfig, SslMode,
+};
 
-/// Parses a database URI (`postgres://`, `postgresql://`, `sqlite://`) or local SQLite file path
+/// Parses a database URI (`postgres://`, `mysql://`, `mssql://`, `sqlite://`) or local SQLite file path
 /// into a `ConnectionConfig` and `ConnectionSecret`.
 pub fn parse_connection_uri(raw: &str) -> Result<(ConnectionConfig, ConnectionSecret)> {
     let trimmed = raw.trim();
@@ -45,6 +47,8 @@ pub fn parse_connection_uri(raw: &str) -> Result<(ConnectionConfig, ConnectionSe
                 database: trimmed.to_string(),
                 username: String::new(),
                 ssl_mode: SslMode::Disable,
+                ssl_ca_path: String::new(),
+                ssh: SshConfig::default(),
                 env_tag: EnvironmentTag::Local,
                 read_only: false,
                 created_at_unix: now,
@@ -84,6 +88,8 @@ pub fn parse_connection_uri(raw: &str) -> Result<(ConnectionConfig, ConnectionSe
                     database: path,
                     username: String::new(),
                     ssl_mode: SslMode::Disable,
+                    ssl_ca_path: String::new(),
+                    ssh: SshConfig::default(),
                     env_tag: EnvironmentTag::Local,
                     read_only: false,
                     created_at_unix: now,
@@ -92,24 +98,39 @@ pub fn parse_connection_uri(raw: &str) -> Result<(ConnectionConfig, ConnectionSe
                 ConnectionSecret::default(),
             ))
         }
-        "postgres" | "postgresql" => {
+        "postgres" | "postgresql" | "mysql" | "mariadb" | "mssql" | "sqlserver" | "redis"
+        | "rediss" | "mongodb" | "mongodb+srv" => {
+            let engine = match url.scheme() {
+                "mysql" | "mariadb" => EngineKind::Mysql,
+                "mssql" | "sqlserver" => EngineKind::Mssql,
+                "redis" | "rediss" => EngineKind::Redis,
+                "mongodb" | "mongodb+srv" => EngineKind::Mongo,
+                _ => EngineKind::Postgres,
+            };
             let host = url.host_str().unwrap_or("localhost").to_string();
-            let port = url.port().unwrap_or(5432);
+            let port = url.port().unwrap_or_else(|| engine.default_port());
             let database = url.path().trim_start_matches('/').to_string();
             let username = percent_decode(url.username());
             let password = url.password().map(percent_decode).unwrap_or_default();
-            let mut ssl_mode = SslMode::Prefer;
+            let mut ssl_mode = if matches!(url.scheme(), "rediss" | "mongodb+srv") {
+                SslMode::Require
+            } else {
+                SslMode::Prefer
+            };
             for (k, v) in url.query_pairs() {
-                if k == "sslmode" {
+                let key = k.to_ascii_lowercase();
+                if key == "sslmode" || key == "ssl-mode" || key == "encrypt" {
                     ssl_mode = match v.to_ascii_lowercase().as_str() {
-                        "disable" => SslMode::Disable,
-                        "require" | "verify-ca" | "verify-full" => SslMode::Require,
+                        "disable" | "false" => SslMode::Disable,
+                        "require" | "required" | "true" => SslMode::Require,
+                        "verify-ca" | "verify_ca" => SslMode::VerifyCa,
+                        "verify-full" | "verify_full" | "verify-identity" => SslMode::VerifyFull,
                         _ => SslMode::Prefer,
                     };
                 }
             }
             let db_label = if database.is_empty() {
-                "postgres"
+                engine.as_str()
             } else {
                 &database
             };
@@ -119,18 +140,23 @@ pub fn parse_connection_uri(raw: &str) -> Result<(ConnectionConfig, ConnectionSe
                     id: Uuid::new_v4().to_string(),
                     name,
                     folder: String::new(),
-                    engine: EngineKind::Postgres,
+                    engine,
                     host,
                     port,
                     database,
                     username,
                     ssl_mode,
+                    ssl_ca_path: String::new(),
+                    ssh: SshConfig::default(),
                     env_tag: EnvironmentTag::Local,
                     read_only: false,
                     created_at_unix: now,
                     updated_at_unix: now,
                 },
-                ConnectionSecret { password },
+                ConnectionSecret {
+                    password,
+                    ..ConnectionSecret::default()
+                },
             ))
         }
         other => Err(KDataError::NotImplemented(format!(
@@ -172,17 +198,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_postgres_uri_with_ssl_and_encoded_password() {
-        let (cfg, sec) =
-            parse_connection_uri("postgresql://admin:p%40ss%3Aword@db.example.com:6432/appdb?sslmode=require")
-                .unwrap();
+    fn parses_postgres_mysql_mssql_uris() {
+        let (cfg, sec) = parse_connection_uri(
+            "postgresql://admin:p%40ss%3Aword@db.example.com:6432/appdb?sslmode=verify-full",
+        )
+        .unwrap();
         assert_eq!(cfg.engine, EngineKind::Postgres);
         assert_eq!(cfg.host, "db.example.com");
         assert_eq!(cfg.port, 6432);
         assert_eq!(cfg.database, "appdb");
         assert_eq!(cfg.username, "admin");
-        assert_eq!(cfg.ssl_mode, SslMode::Require);
+        assert_eq!(cfg.ssl_mode, SslMode::VerifyFull);
         assert_eq!(sec.password, "p@ss:word");
+
+        let (my, _) = parse_connection_uri("mysql://root:pw@127.0.0.1/shop?ssl-mode=required").unwrap();
+        assert_eq!(my.engine, EngineKind::Mysql);
+        assert_eq!(my.port, 3306);
+        assert_eq!(my.ssl_mode, SslMode::Require);
+
+        let (ms, _) = parse_connection_uri("mssql://sa:Pass123@sql.local/master").unwrap();
+        assert_eq!(ms.engine, EngineKind::Mssql);
+        assert_eq!(ms.port, 1433);
+        assert_eq!(ms.database, "master");
     }
 
     #[test]

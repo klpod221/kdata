@@ -3,6 +3,7 @@
 
 pub mod connections;
 pub mod history;
+pub mod saved;
 pub mod schema;
 
 use std::fs;

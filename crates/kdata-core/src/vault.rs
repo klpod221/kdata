@@ -144,6 +144,7 @@ mod tests {
                 "conn-1",
                 &ConnectionSecret {
                     password: "db-password".into(),
+                    ..ConnectionSecret::default()
                 },
             )
             .unwrap();

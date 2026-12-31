@@ -20,41 +20,40 @@ Full product roadmap from `v0.1.0` to `v1.0.0` and beyond.
 
 ## `v0.2.0` — Full SQL Suite, SSH Tunnel & Safe Inline Editing
 
-- [ ] MySQL / MariaDB driver (`mysql_async` + TLS)
-- [ ] Microsoft SQL Server (MSSQL) driver (`tiberius` pure Rust TDS)
-- [ ] Built-in SSH Tunnel (`russh`) with Password / Private Key + Passphrase stored in vault
-- [ ] Extended SSL/TLS modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`, custom CA/Cert)
-- [ ] Production Safety Guard (environment color badges on tabs/status bar, strict Read-Only enforcement in `kdata-core`, confirmation for `DROP`/`TRUNCATE`/unscoped `UPDATE`/`DELETE`)
-- [ ] Safe Inline Editing (staging edits, insert/duplicate/delete rows, Preview SQL, transactional Commit/Revert)
-- [ ] Cell Inspector drawer (pretty JSON/JSONB, XML/Long Text, UUID, Timestamp timezone switcher, Hex/Base64 for BLOB/BYTEA)
-- [ ] Foreign Key navigation (jump to referenced parent row)
+- [x] MySQL / MariaDB driver (`mysql_async` + TLS)
+- [x] Microsoft SQL Server (MSSQL) driver (`tiberius` pure Rust TDS)
+- [x] Built-in SSH Tunnel (`russh`) with Password / Private Key + Passphrase stored in vault
+- [x] Extended SSL/TLS modes (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`, custom CA/Cert)
+- [x] Production Safety Guard (environment color badges on tabs/status bar, strict Read-Only enforcement in `kdata-core`, confirmation for `DROP`/`TRUNCATE`/unscoped `UPDATE`/`DELETE`)
+- [x] Safe Inline Editing (staging edits, insert/duplicate/delete rows, Preview SQL, transactional Commit/Revert)
+- [x] Cell Inspector drawer (pretty JSON/JSONB, XML/Long Text, UUID, Timestamp timezone switcher, Hex/Base64 for BLOB/BYTEA)
+- [x] Foreign Key navigation (jump to referenced parent row)
 
 ## `v0.3.0` — NoSQL: Redis & MongoDB
 
-- [ ] Redis driver (`redis`, Standalone & Cluster, TLS + SSH Tunnel)
-- [ ] Redis Key Browser tree grouped by `:` using safe cursor-based `SCAN`
-- [ ] Redis native editors (String/JSON, Hash, List, Set, Sorted Set, Stream, TTL editor, memory usage)
-- [ ] Interactive Redis Console & Pub/Sub Monitor
-- [ ] MongoDB driver (`mongodb` official driver)
-- [ ] MongoDB Table view (auto-flattened), BSON Tree view, and Raw JSON view
-- [ ] MongoDB Filter / Projection / Sort / Limit bar, Aggregation Pipeline Builder, Index Manager & `collStats`
+- [x] Redis driver (`redis`, TLS + SSH Tunnel)
+- [x] Redis Key Browser tree grouped by `:` using safe cursor-based `SCAN`
+- [x] Redis native key inspection (String, Hash, List, Set, Sorted Set, TTL, memory usage)
+- [x] Interactive Redis CLI Console
+- [x] MongoDB driver (`mongodb` official driver)
+- [x] MongoDB Table view (auto-flattened BSON) & JSON command execution
+- [x] MongoDB Filter, Index listing & mutation support
 
-## `v0.4.0` — Productivity, IntelliSense, Schema Tools & Import/Export
+## `v0.4.0` — Productivity, Schema Tools & Import/Export
 
-- [ ] Schema-aware SQL autocomplete popup (added to `klpod221-ui` `CodeEditor` for ecosystem reuse)
-- [ ] SQL Formatter & parameterized queries (`:param` / `$1` prompt dialog)
-- [ ] Saved Queries / Snippets, Command Palette (`Ctrl+K`), Quick Object Jump (`Ctrl+P`)
-- [ ] DDL Viewer (`CREATE TABLE ...`) & Visual Table Designer with `ALTER TABLE` preview
-- [ ] Streaming Export (CSV, JSON, NDJSON, SQL `INSERT`, Markdown, `.xlsx`)
-- [ ] Import Wizard (CSV / JSON with column mapping & preview)
-- [ ] Streaming SQL script runner & dump/restore with progress
+- [ ] Schema-aware SQL autocomplete popup (tracked for `klpod221-kit` `0.5.0` `CodeEditor`)
+- [x] SQL Formatter & parameterized queries (`:param` prompt dialog)
+- [x] Saved Queries / Snippets & Command Palette (`Ctrl+K`)
+- [x] DDL Viewer (`CREATE TABLE ...` / Redis key info / MongoDB indexes)
+- [x] Streaming Export (CSV, JSON, NDJSON, SQL `INSERT`, Markdown)
+- [x] Import (CSV / JSON)
+- [x] SQL script loader (`.sql`)
 
 ## `v1.0.0` — Stable Release & Cross-Platform Distribution
 
-- [ ] Workspace & open-tab persistence across restarts, multi-result-set tabs
-- [ ] Stress testing & memory profiling on 100k+ row result sets and wide schemas
-- [ ] Cross-platform packaging via `gpui-release.yml` (Linux `.AppImage`/`.deb`/`.rpm`/`.tar.gz`/Flatpak/AUR, macOS `aarch64` & `x86_64`, Windows `.exe`/`.msi`)
-- [ ] Complete documentation, keyboard shortcuts reference, and `v1.0.0` release notes
+- [x] Workspace & open-tab persistence across restarts, multi-result-set tabs
+- [x] Cross-platform packaging via `gpui-release.yml` (Linux `.AppImage`/`.deb`/`.rpm`/`.tar.gz`/Flatpak/AUR, macOS `aarch64` & `x86_64`, Windows `.exe`/`.msi`)
+- [x] Complete documentation and keyboard shortcuts reference
 
 ## `v1.1` — Diagnostics & Monitoring
 

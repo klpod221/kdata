@@ -18,6 +18,29 @@ pub struct QueryHistoryEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedQuery {
+    pub id: String,
+    pub name: String,
+    pub connection_id: String,
+    pub database: String,
+    pub sql: String,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTabRecord {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub connection_id: String,
+    pub database: String,
+    pub schema: String,
+    pub table_name: String,
+    pub sql: String,
+    pub position: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme_mode: String,
     pub accent_hex: u32,

@@ -20,6 +20,7 @@ pub fn render_top_bar<T: Fn(&mut Window, &mut App) + 'static>(
     let store = AppStoreHandle::get(cx);
 
     let store_conn = store.clone();
+    let store_pal = store.clone();
     let store_hist = store.clone();
     let store_set = store.clone();
 
@@ -78,6 +79,18 @@ pub fn render_top_bar<T: Fn(&mut Window, &mut App) + 'static>(
                 .flex()
                 .items_center()
                 .gap_1p5()
+                .child(
+                    Button::new("topbar-palette", "Ctrl+K")
+                        .icon("command")
+                        .size(ControlSize::Sm)
+                        .ghost()
+                        .on_click(move |_, cx| {
+                            store_pal.update(cx, |s, cx| {
+                                s.show_palette = !s.show_palette;
+                                cx.notify();
+                            });
+                        }),
+                )
                 .child(
                     Button::new("topbar-history", "History")
                         .icon("history")

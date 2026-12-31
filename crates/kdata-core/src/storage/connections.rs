@@ -4,7 +4,9 @@
 use rusqlite::params;
 
 use crate::error::Result;
-use crate::models::{ConnectionConfig, EngineKind, EnvironmentTag, SslMode};
+use crate::models::{
+    ConnectionConfig, EngineKind, EnvironmentTag, SshAuthKind, SshConfig, SslMode,
+};
 use crate::storage::MetadataStore;
 
 impl MetadataStore {
@@ -12,8 +14,10 @@ impl MetadataStore {
         self.conn().execute(
             "INSERT INTO connections (
                 id, name, folder, engine, host, port, database, username,
-                ssl_mode, env_tag, read_only, created_at_unix, updated_at_unix
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                ssl_mode, ssl_ca_path,
+                ssh_enabled, ssh_host, ssh_port, ssh_username, ssh_auth_kind, ssh_key_path,
+                env_tag, read_only, created_at_unix, updated_at_unix
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 folder = excluded.folder,
@@ -23,6 +27,13 @@ impl MetadataStore {
                 database = excluded.database,
                 username = excluded.username,
                 ssl_mode = excluded.ssl_mode,
+                ssl_ca_path = excluded.ssl_ca_path,
+                ssh_enabled = excluded.ssh_enabled,
+                ssh_host = excluded.ssh_host,
+                ssh_port = excluded.ssh_port,
+                ssh_username = excluded.ssh_username,
+                ssh_auth_kind = excluded.ssh_auth_kind,
+                ssh_key_path = excluded.ssh_key_path,
                 env_tag = excluded.env_tag,
                 read_only = excluded.read_only,
                 updated_at_unix = excluded.updated_at_unix",
@@ -36,6 +47,13 @@ impl MetadataStore {
                 cfg.database,
                 cfg.username,
                 cfg.ssl_mode.as_str(),
+                cfg.ssl_ca_path,
+                cfg.ssh.enabled as i32,
+                cfg.ssh.host,
+                cfg.ssh.port,
+                cfg.ssh.username,
+                cfg.ssh.auth_kind.as_str(),
+                cfg.ssh.private_key_path,
                 cfg.env_tag.as_str(),
                 cfg.read_only as i32,
                 cfg.created_at_unix,
@@ -48,14 +66,17 @@ impl MetadataStore {
     pub fn list_connections(&self) -> Result<Vec<ConnectionConfig>> {
         let mut stmt = self.conn().prepare(
             "SELECT id, name, folder, engine, host, port, database, username,
-                    ssl_mode, env_tag, read_only, created_at_unix, updated_at_unix
+                    ssl_mode, ssl_ca_path,
+                    ssh_enabled, ssh_host, ssh_port, ssh_username, ssh_auth_kind, ssh_key_path,
+                    env_tag, read_only, created_at_unix, updated_at_unix
              FROM connections
              ORDER BY folder ASC, name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             let engine: String = row.get(3)?;
             let ssl_mode: String = row.get(8)?;
-            let env_tag: String = row.get(9)?;
+            let ssh_auth: String = row.get(14)?;
+            let env_tag: String = row.get(16)?;
             Ok(ConnectionConfig {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -66,10 +87,19 @@ impl MetadataStore {
                 database: row.get(6)?,
                 username: row.get(7)?,
                 ssl_mode: SslMode::from_db(&ssl_mode),
+                ssl_ca_path: row.get(9)?,
+                ssh: SshConfig {
+                    enabled: row.get::<_, i32>(10)? != 0,
+                    host: row.get(11)?,
+                    port: row.get(12)?,
+                    username: row.get(13)?,
+                    auth_kind: SshAuthKind::from_db(&ssh_auth),
+                    private_key_path: row.get(15)?,
+                },
                 env_tag: EnvironmentTag::from_db(&env_tag),
-                read_only: row.get::<_, i32>(10)? != 0,
-                created_at_unix: row.get(11)?,
-                updated_at_unix: row.get(12)?,
+                read_only: row.get::<_, i32>(17)? != 0,
+                created_at_unix: row.get(18)?,
+                updated_at_unix: row.get(19)?,
             })
         })?;
         let mut out = Vec::new();
@@ -103,6 +133,8 @@ mod tests {
             database: ":memory:".into(),
             username: String::new(),
             ssl_mode: SslMode::Disable,
+            ssl_ca_path: String::new(),
+            ssh: SshConfig::default(),
             env_tag: EnvironmentTag::Local,
             read_only: false,
             created_at_unix: 100,

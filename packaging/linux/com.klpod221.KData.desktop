@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=KData
+Comment=Fast Pure-Rust GPUI Multi-Engine Database Client in the klpod221 ecosystem
+Exec=kdata
+Icon=com.klpod221.KData
+Terminal=false
+Type=Application
+Categories=Development;Database;
+StartupWMClass=com.klpod221.KData
+Keywords=database;sql;postgres;mysql;sqlite;mssql;redis;mongodb;client;

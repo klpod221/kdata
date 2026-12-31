@@ -257,7 +257,7 @@ pub fn render_sidebar(
                             .on_click(move |_, cx| {
                                 store_edit.update(cx, |s, cx| {
                                     s.active_modal =
-                                        ActiveModal::Connection(Some(conn_for_edit.clone()));
+                                        ActiveModal::Connection(Some(Box::new(conn_for_edit.clone())));
                                     cx.notify();
                                 });
                             }),

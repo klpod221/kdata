@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufReader;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,15 +19,36 @@ use uuid::Uuid;
 use crate::driver::{DatabaseDriver, quote_ident, split_sql_statements};
 use crate::error::{KDataError, Result};
 use crate::models::{
-    CellValue, ColumnMeta, ConnectionConfig, ConnectionSecret, QueryResult, SchemaNode,
-    SchemaNodeKind, ServerInfo, SslMode, TablePageQuery, TableTarget,
+    CellValue, ColumnMeta, ConnectionConfig, ConnectionSecret, EngineKind, ForeignKeyInfo,
+    QueryResult, RowMutation, SchemaNode, SchemaNodeKind, ServerInfo, SslMode, TableMetadata,
+    TablePageQuery, TableTarget, generate_mutation_sql,
 };
+use crate::safety::is_write_statement;
 
 pub struct PostgresDriver {
     client: Arc<Client>,
     cancel_token: CancelToken,
     read_only: bool,
     db_name: String,
+}
+
+fn build_root_store(ca_path: &str) -> Result<RootCertStore> {
+    let mut root_store = RootCertStore::empty();
+    let trimmed = ca_path.trim();
+    if !trimmed.is_empty() {
+        let file = File::open(trimmed)
+            .map_err(|e| KDataError::Connection(format!("Failed to open SSL CA file: {e}")))?;
+        let mut reader = BufReader::new(file);
+        for cert in rustls_pemfile::certs(&mut reader) {
+            let der = cert.map_err(|e| KDataError::Connection(format!("Invalid CA PEM: {e}")))?;
+            root_store
+                .add(der)
+                .map_err(|e| KDataError::Connection(format!("Failed to add CA cert: {e}")))?;
+        }
+    } else {
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    Ok(root_store)
 }
 
 impl PostgresDriver {
@@ -53,9 +76,8 @@ impl PostgresDriver {
                 });
                 client
             }
-            SslMode::Prefer | SslMode::Require => {
-                let mut root_store = RootCertStore::empty();
-                root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            SslMode::Prefer | SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+                let root_store = build_root_store(&config.ssl_ca_path)?;
                 let tls_config = ClientConfig::builder_with_provider(
                     rustls::crypto::aws_lc_rs::default_provider().into(),
                 )
@@ -214,12 +236,7 @@ impl DatabaseDriver for PostgresDriver {
         let start = Instant::now();
         let row = self.client.query_one("SELECT version()", &[]).await?;
         let full: String = row.get(0);
-        let short = full
-            .split(',')
-            .next()
-            .unwrap_or(&full)
-            .trim()
-            .to_string();
+        let short = full.split(',').next().unwrap_or(&full).trim().to_string();
         Ok(ServerInfo {
             version: short,
             latency_ms: start.elapsed().as_millis() as u64,
@@ -313,6 +330,99 @@ impl DatabaseDriver for PostgresDriver {
         }])
     }
 
+    async fn table_metadata(&self, target: &TableTarget) -> Result<TableMetadata> {
+        let schema = if target.schema.is_empty() {
+            "public"
+        } else {
+            &target.schema
+        };
+        let pk_rows = self
+            .client
+            .query(
+                "SELECT kcu.column_name
+                 FROM information_schema.table_constraints tc
+                 JOIN information_schema.key_column_usage kcu
+                   ON tc.constraint_name = kcu.constraint_name
+                  AND tc.table_schema = kcu.table_schema
+                 WHERE tc.constraint_type = 'PRIMARY KEY'
+                   AND tc.table_schema = $1
+                   AND tc.table_name = $2
+                 ORDER BY kcu.ordinal_position",
+                &[&schema, &target.table],
+            )
+            .await?;
+        let primary_keys: Vec<String> = pk_rows.into_iter().map(|r| r.get(0)).collect();
+
+        let fk_rows = self
+            .client
+            .query(
+                "SELECT kcu.column_name, ccu.table_schema, ccu.table_name, ccu.column_name
+                 FROM information_schema.table_constraints tc
+                 JOIN information_schema.key_column_usage kcu
+                   ON tc.constraint_name = kcu.constraint_name
+                  AND tc.table_schema = kcu.table_schema
+                 JOIN information_schema.constraint_column_usage ccu
+                   ON tc.constraint_name = ccu.constraint_name
+                  AND tc.table_schema = ccu.table_schema
+                 WHERE tc.constraint_type = 'FOREIGN KEY'
+                   AND tc.table_schema = $1
+                   AND tc.table_name = $2",
+                &[&schema, &target.table],
+            )
+            .await?;
+        let foreign_keys: Vec<ForeignKeyInfo> = fk_rows
+            .into_iter()
+            .map(|r| ForeignKeyInfo {
+                from_col: r.get(0),
+                ref_schema: r.get(1),
+                ref_table: r.get(2),
+                ref_col: r.get(3),
+            })
+            .collect();
+
+        Ok(TableMetadata {
+            primary_keys,
+            foreign_keys,
+        })
+    }
+
+    async fn table_ddl(&self, target: &TableTarget) -> Result<String> {
+        let schema = if target.schema.is_empty() {
+            "public"
+        } else {
+            &target.schema
+        };
+        let cols = self
+            .client
+            .query(
+                "SELECT column_name, data_type, is_nullable, COALESCE(column_default, '')
+                 FROM information_schema.columns
+                 WHERE table_schema = $1 AND table_name = $2
+                 ORDER BY ordinal_position",
+                &[&schema, &target.table],
+            )
+            .await?;
+        let mut lines = Vec::new();
+        for r in cols {
+            let name: String = r.get(0);
+            let dtype: String = r.get(1);
+            let nullable: String = r.get(2);
+            let def: String = r.get(3);
+            let null_sql = if nullable == "NO" { " NOT NULL" } else { "" };
+            let def_sql = if def.is_empty() {
+                String::new()
+            } else {
+                format!(" DEFAULT {def}")
+            };
+            lines.push(format!("    \"{name}\" {dtype}{null_sql}{def_sql}"));
+        }
+        Ok(format!(
+            "CREATE TABLE \"{schema}\".\"{}\" (\n{}\n);",
+            target.table,
+            lines.join(",\n")
+        ))
+    }
+
     async fn fetch_table_page(
         &self,
         target: &TableTarget,
@@ -380,20 +490,15 @@ impl DatabaseDriver for PostgresDriver {
                 watcher.abort();
                 return Err(KDataError::Cancelled);
             }
-            let upper = stmt_sql.trim_start().to_ascii_uppercase();
-            let returns_rows = upper.starts_with("SELECT")
-                || upper.starts_with("WITH")
-                || upper.starts_with("SHOW")
-                || upper.starts_with("EXPLAIN")
-                || upper.starts_with("TABLE");
-            if self.read_only && !returns_rows {
+            let is_write = is_write_statement(&stmt_sql);
+            if self.read_only && is_write {
                 watcher.abort();
                 return Err(KDataError::InvalidInput(
                     "Connection is Read-Only; write statements are blocked.".into(),
                 ));
             }
             let start = Instant::now();
-            if returns_rows {
+            if !is_write {
                 let rows = self.client.query(&stmt_sql, &[]).await?;
                 results.push(convert_pg_rows(rows, start.elapsed().as_millis() as u64));
             } else {
@@ -411,5 +516,34 @@ impl DatabaseDriver for PostgresDriver {
 
         watcher.abort();
         Ok(results)
+    }
+
+    async fn apply_mutations(
+        &self,
+        target: &TableTarget,
+        mutations: &[RowMutation],
+    ) -> Result<u64> {
+        if self.read_only {
+            return Err(KDataError::InvalidInput(
+                "Connection is Read-Only; edits cannot be committed.".into(),
+            ));
+        }
+        let stmts = generate_mutation_sql(EngineKind::Postgres, target, mutations);
+        if stmts.is_empty() {
+            return Ok(0);
+        }
+        self.client.batch_execute("BEGIN").await?;
+        let mut total = 0u64;
+        for sql in stmts {
+            match self.client.execute(&sql, &[]).await {
+                Ok(n) => total += n,
+                Err(e) => {
+                    let _ = self.client.batch_execute("ROLLBACK").await;
+                    return Err(KDataError::Postgres(e));
+                }
+            }
+        }
+        self.client.batch_execute("COMMIT").await?;
+        Ok(total)
     }
 }

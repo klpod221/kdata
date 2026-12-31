@@ -6,10 +6,10 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Styled,
-    Window,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString,
+    Styled, Window,
 };
-use kdata_core::models::TableTarget;
+use kdata_core::models::{TableTarget, WorkspaceTabRecord};
 use klpod221_ui::theme::Theme;
 use klpod221_ui::ui::button::Button;
 use klpod221_ui::ui::icon::icon;
@@ -21,12 +21,13 @@ use klpod221_ui::ui::toast::render_toast_stack;
 use uuid::Uuid;
 
 use crate::state::{ActiveModal, AppStoreHandle};
+use crate::ui::command_palette::{CommandPalette, PaletteCallbacks};
 use crate::ui::connection_modal::ConnectionModal;
 use crate::ui::history_drawer::render_history_drawer;
 use crate::ui::query_tab::QueryTab;
 use crate::ui::settings_modal::render_settings_modal;
 use crate::ui::sidebar::render_sidebar;
-use crate::ui::table_tab::TableTab;
+use crate::ui::table_tab::{TableTab, TableTabCallbacks};
 use crate::ui::top_bar::render_top_bar;
 
 pub enum WorkspaceTab {
@@ -62,7 +63,10 @@ pub struct AppShell {
     tabs: Vec<WorkspaceTab>,
     active_tab_id: Option<String>,
     connection_modal: Option<Entity<ConnectionModal>>,
+    command_palette: Option<Entity<CommandPalette>>,
     last_modal_sig: ActiveModal,
+    last_palette_open: bool,
+    show_saved_tab: bool,
     resizing_sidebar: bool,
     query_counter: usize,
 }
@@ -71,12 +75,53 @@ impl AppShell {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = AppStoreHandle::get(cx);
         cx.observe(&store, |this, store, cx| {
-            let modal = store.read(cx).active_modal.clone();
+            let (modal, palette_open) = {
+                let s = store.read(cx);
+                (s.active_modal.clone(), s.show_palette)
+            };
             if modal != this.last_modal_sig {
                 this.last_modal_sig = modal.clone();
                 this.connection_modal = match modal {
-                    ActiveModal::Connection(cfg) => Some(cx.new(|cx| ConnectionModal::new(cfg, cx))),
+                    ActiveModal::Connection(cfg) => {
+                        Some(cx.new(|cx| ConnectionModal::new(cfg.map(|b| *b), cx)))
+                    }
                     _ => None,
+                };
+            }
+            if palette_open != this.last_palette_open {
+                this.last_palette_open = palette_open;
+                this.command_palette = if palette_open {
+                    let s_new_q = cx.entity().clone();
+                    let s_tbl = cx.entity().clone();
+                    let s_saved = cx.entity().clone();
+                    Some(cx.new(|cx| {
+                        CommandPalette::new(
+                            PaletteCallbacks {
+                                on_new_query: std::rc::Rc::new(move |window, cx| {
+                                    let first = AppStoreHandle::get(cx)
+                                        .read(cx)
+                                        .connections
+                                        .first()
+                                        .map(|c| c.id.clone())
+                                        .unwrap_or_default();
+                                    s_new_q.update(cx, |sh, cx| {
+                                        sh.open_query_tab(first, String::new(), String::new(), window, cx);
+                                    });
+                                }),
+                                on_open_table: std::rc::Rc::new(move |cid, target, _w, cx| {
+                                    s_tbl.update(cx, |sh, cx| sh.open_table_tab(cid, target, cx));
+                                }),
+                                on_open_saved: std::rc::Rc::new(move |cid, db, sql, w, cx| {
+                                    s_saved.update(cx, |sh, cx| {
+                                        sh.open_query_tab(cid, db, sql, w, cx);
+                                    });
+                                }),
+                            },
+                            cx,
+                        )
+                    }))
+                } else {
+                    None
                 };
             }
             cx.notify();
@@ -89,15 +134,86 @@ impl AppShell {
                 .with_left_icon("search")
         });
 
-        Self {
+        let mut shell = Self {
             filter_input,
             tabs: Vec::new(),
             active_tab_id: None,
             connection_modal: None,
+            command_palette: None,
             last_modal_sig: ActiveModal::None,
+            last_palette_open: false,
+            show_saved_tab: false,
             resizing_sidebar: false,
             query_counter: 0,
+        };
+        let saved_tabs = store.read(cx).metadata.lock().load_workspace_tabs().unwrap_or_default();
+        for rec in saved_tabs {
+            if rec.kind == "query" {
+                shell.open_query_tab_no_persist(rec, _window, cx);
+            }
         }
+        shell
+    }
+
+    fn persist_tabs(&self, cx: &gpui::App) {
+        let records: Vec<WorkspaceTabRecord> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(idx, tab)| match tab {
+                WorkspaceTab::Query(q) => {
+                    let qr = q.read(cx);
+                    WorkspaceTabRecord {
+                        id: qr.id.clone(),
+                        kind: "query".to_string(),
+                        title: qr.title.clone(),
+                        connection_id: qr.connection_id.clone(),
+                        database: qr.database.clone(),
+                        schema: String::new(),
+                        table_name: String::new(),
+                        sql: qr.current_sql(cx),
+                        position: idx,
+                    }
+                }
+                WorkspaceTab::Table(t) => {
+                    let tr = t.read(cx);
+                    WorkspaceTabRecord {
+                        id: tr.id.clone(),
+                        kind: "table".to_string(),
+                        title: tr.title.clone(),
+                        connection_id: tr.connection_id.clone(),
+                        database: tr.target.database.clone(),
+                        schema: tr.target.schema.clone(),
+                        table_name: tr.target.table.clone(),
+                        sql: String::new(),
+                        position: idx,
+                    }
+                }
+            })
+            .collect();
+        let _ = AppStoreHandle::get(cx).read(cx).metadata.lock().save_workspace_tabs(&records);
+    }
+
+    fn open_query_tab_no_persist(
+        &mut self,
+        rec: WorkspaceTabRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = rec.id.clone();
+        let tab = cx.new(|cx| {
+            QueryTab::new(
+                rec.id,
+                rec.title,
+                rec.connection_id,
+                rec.database,
+                rec.sql,
+                window,
+                cx,
+            )
+        });
+        self.tabs.push(WorkspaceTab::Query(tab));
+        self.active_tab_id = Some(id);
     }
 
     pub fn open_query_tab(
@@ -116,6 +232,7 @@ impl AppShell {
         });
         self.tabs.push(WorkspaceTab::Query(tab));
         self.active_tab_id = Some(id);
+        self.persist_tabs(cx);
         cx.notify();
     }
 
@@ -130,6 +247,7 @@ impl AppShell {
         let tab = cx.new(|cx| QueryTab::for_table_query(id.clone(), connection_id, &target, window, cx));
         self.tabs.push(WorkspaceTab::Query(tab));
         self.active_tab_id = Some(id);
+        self.persist_tabs(cx);
         cx.notify();
     }
 
@@ -139,34 +257,55 @@ impl AppShell {
         target: TableTarget,
         cx: &mut Context<Self>,
     ) {
-        let existing_id = self.tabs.iter().find_map(|t| match t {
-            WorkspaceTab::Table(e)
-                if e.read(cx).connection_id == connection_id
-                    && e.read(cx).target == target =>
-            {
-                Some(e.read(cx).id.clone())
+        self.open_table_tab_filtered(connection_id, target, None, cx);
+    }
+
+    pub fn open_table_tab_filtered(
+        &mut self,
+        connection_id: String,
+        target: TableTarget,
+        initial_filter: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if initial_filter.is_none() {
+            let existing_id = self.tabs.iter().find_map(|t| match t {
+                WorkspaceTab::Table(e)
+                    if e.read(cx).connection_id == connection_id
+                        && e.read(cx).target == target =>
+                {
+                    Some(e.read(cx).id.clone())
+                }
+                _ => None,
+            });
+            if let Some(eid) = existing_id {
+                self.active_tab_id = Some(eid);
+                cx.notify();
+                return;
             }
-            _ => None,
-        });
-        if let Some(eid) = existing_id {
-            self.active_tab_id = Some(eid);
-            cx.notify();
-            return;
         }
 
         let page_size = AppStoreHandle::get(cx).read(cx).settings.page_size;
         let id = Uuid::new_v4().to_string();
-        let shell_ent = cx.entity().clone();
+        let shell_sql = cx.entity().clone();
+        let shell_fk = cx.entity().clone();
         let tab = cx.new(|cx| {
             TableTab::new(
                 id.clone(),
                 connection_id,
                 target,
+                initial_filter,
                 page_size,
-                move |cid, t, window, cx| {
-                    shell_ent.update(cx, |shell, cx| {
-                        shell.open_table_query_tab(cid, t, window, cx);
-                    });
+                TableTabCallbacks {
+                    on_open_sql: std::rc::Rc::new(move |cid, t, window, cx| {
+                        shell_sql.update(cx, |shell, cx| {
+                            shell.open_table_query_tab(cid, t, window, cx);
+                        });
+                    }),
+                    on_jump_fk: std::rc::Rc::new(move |cid, t, filter, _window, cx| {
+                        shell_fk.update(cx, |shell, cx| {
+                            shell.open_table_tab_filtered(cid, t, Some(filter), cx);
+                        });
+                    }),
                 },
                 cx,
             )
@@ -181,7 +320,27 @@ impl AppShell {
         if self.active_tab_id.as_deref() == Some(id) {
             self.active_tab_id = self.tabs.last().map(|t| t.id(cx));
         }
+        self.persist_tabs(cx);
         cx.notify();
+    }
+
+    fn on_shell_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.modifiers.control && ev.keystroke.key == "k" {
+            AppStoreHandle::get(cx).update(cx, |s, cx| {
+                s.show_palette = !s.show_palette;
+                cx.notify();
+            });
+        } else if ev.keystroke.key == "escape" {
+            AppStoreHandle::get(cx).update(cx, |s, cx| {
+                if s.show_palette {
+                    s.show_palette = false;
+                    cx.notify();
+                } else if !matches!(s.active_modal, ActiveModal::None) {
+                    s.active_modal = ActiveModal::None;
+                    cx.notify();
+                }
+            });
+        }
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -434,12 +593,15 @@ impl Render for AppShell {
                 "{active_count} active connection(s)"
             )));
 
+        let show_saved_tab = self.show_saved_tab;
+        let shell_saved_toggle = cx.entity().clone();
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(c.bg_primary)
+            .on_key_down(cx.listener(Self::on_shell_key_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(top_bar)
@@ -460,6 +622,13 @@ impl Render for AppShell {
                     .child(workspace_area)
                     .when(show_history, |el| {
                         el.child(render_history_drawer(
+                            show_saved_tab,
+                            move |is_saved, _, cx| {
+                                shell_saved_toggle.update(cx, |sh, cx| {
+                                    sh.show_saved_tab = is_saved;
+                                    cx.notify();
+                                });
+                            },
                             Arc::new(move |cid, db, sql, window, cx| {
                                 shell_for_hist.update(cx, |shell, cx| {
                                     shell.open_query_tab(cid, db, sql, window, cx);
@@ -470,6 +639,7 @@ impl Render for AppShell {
                     }),
             )
             .child(status_bar)
+            .when_some(self.command_palette.clone(), |el, pal| el.child(pal))
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal))
             .when(matches!(active_modal, ActiveModal::Settings), |el| {
                 el.child(render_settings_modal(cx))

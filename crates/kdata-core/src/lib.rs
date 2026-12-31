@@ -3,7 +3,12 @@
 
 pub mod driver;
 pub mod error;
+pub mod format;
 pub mod models;
+pub mod params;
+pub mod safety;
 pub mod storage;
+pub mod transfer;
+pub mod tunnel;
 pub mod uri;
 pub mod vault;

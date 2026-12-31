@@ -68,6 +68,7 @@ fn main() {
     let settings = metadata.load_settings();
     let connections = metadata.list_connections().unwrap_or_default();
     let history = metadata.list_history(200).unwrap_or_default();
+    let saved_queries = metadata.list_saved_queries().unwrap_or_default();
 
     let metadata = Arc::new(Mutex::new(metadata));
     let vault = Arc::new(Mutex::new(vault));
@@ -93,7 +94,15 @@ fn main() {
         }]);
 
         let store = cx.new(|_| {
-            AppStore::new(rt.clone(), metadata.clone(), vault.clone(), settings, connections, history)
+            AppStore::new(
+                rt.clone(),
+                metadata.clone(),
+                vault.clone(),
+                settings,
+                connections,
+                history,
+                saved_queries,
+            )
         });
         let store_for_upd = store.clone();
         cx.set_global(AppStoreHandle(store));

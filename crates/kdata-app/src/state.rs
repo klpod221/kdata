@@ -7,7 +7,8 @@ use std::sync::Arc;
 use gpui::{App, Context, Entity, Global};
 use kdata_core::driver::{connect_driver, DatabaseDriver};
 use kdata_core::models::{
-    AppSettings, ConnectionConfig, ConnectionSecret, QueryHistoryEntry, SchemaNode, ServerInfo,
+    AppSettings, ConnectionConfig, ConnectionSecret, QueryHistoryEntry, SavedQuery, SchemaNode,
+    ServerInfo,
 };
 use kdata_core::storage::MetadataStore;
 use kdata_core::vault::CredentialVault;
@@ -28,7 +29,7 @@ impl AppStoreHandle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
-    Connection(Option<ConnectionConfig>),
+    Connection(Option<Box<ConnectionConfig>>),
     Settings,
 }
 
@@ -52,8 +53,10 @@ pub struct AppStore {
     pub expanded_nodes: HashSet<String>,
     pub connecting_ids: HashSet<String>,
     pub history: Vec<QueryHistoryEntry>,
+    pub saved_queries: Vec<SavedQuery>,
     pub active_modal: ActiveModal,
     pub show_history: bool,
+    pub show_palette: bool,
     pub sidebar_width: f32,
     pub status_text: String,
     pub toasts: Vec<ToastMessage>,
@@ -71,6 +74,7 @@ impl AppStore {
         settings: AppSettings,
         connections: Vec<ConnectionConfig>,
         history: Vec<QueryHistoryEntry>,
+        saved_queries: Vec<SavedQuery>,
     ) -> Self {
         Self {
             rt,
@@ -84,8 +88,10 @@ impl AppStore {
             expanded_nodes: HashSet::new(),
             connecting_ids: HashSet::new(),
             history,
+            saved_queries,
             active_modal: ActiveModal::None,
             show_history: false,
+            show_palette: false,
             sidebar_width: 260.0,
             status_text: "Ready".to_string(),
             toasts: Vec::new(),
@@ -266,6 +272,22 @@ impl AppStore {
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         let _ = self.metadata.lock().clear_history();
         self.history.clear();
+        cx.notify();
+    }
+
+    pub fn save_query(&mut self, query: SavedQuery, cx: &mut Context<Self>) {
+        let res = self.metadata.lock().upsert_saved_query(&query);
+        if let Err(e) = res {
+            self.push_toast(ToastKind::Error, format!("Failed to save query: {e}"), cx);
+            return;
+        }
+        self.saved_queries = self.metadata.lock().list_saved_queries().unwrap_or_default();
+        self.push_toast(ToastKind::Success, format!("Saved '{}'", query.name), cx);
+    }
+
+    pub fn delete_saved_query(&mut self, id: &str, cx: &mut Context<Self>) {
+        let _ = self.metadata.lock().delete_saved_query(id);
+        self.saved_queries.retain(|q| q.id != id);
         cx.notify();
     }
 

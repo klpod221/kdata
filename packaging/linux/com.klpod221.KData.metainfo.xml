@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.klpod221.KData</id>
+  <name>KData</name>
+  <summary>Fast Pure-Rust GPUI Database Client</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="com.klpod221">
+    <name>Bùi Thanh Xuân (klpod221)</name>
+  </developer>
+  <description>
+    <p>
+      KData is a fast, lightweight multi-engine database client built in pure
+      Rust with GPUI and the shared klpod221-ui design system, supporting
+      PostgreSQL, MySQL/MariaDB, SQLite, MSSQL, Redis, and MongoDB.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.klpod221.KData.desktop</launchable>
+  <url type="homepage">https://github.com/klpod221/kdata</url>
+  <url type="bugtracker">https://github.com/klpod221/kdata/issues</url>
+  <content_rating type="oars-1.1" />
+  <categories>
+    <category>Development</category>
+    <category>Database</category>
+  </categories>
+  <provides>
+    <binary>kdata</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" />
+  </releases>
+</component>

@@ -1,0 +1,27 @@
+app-id: com.klpod221.KData
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: kdata
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.portal.Fcitx
+  - --talk-name=org.freedesktop.portal.IBus
+modules:
+  - name: kdata
+    buildsystem: simple
+    build-commands:
+      # Prebuilt release tarball layout: ./kdata + ./share/{applications,metainfo,icons}
+      - install -Dm755 kdata /app/bin/kdata
+      - cp -r share/. /app/share/
+    sources:
+      # CI downloads the matching release tarball for the build arch into this directory
+      - type: archive
+        path: kdata-linux.tar.gz
+        strip-components: 0

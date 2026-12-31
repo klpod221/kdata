@@ -22,15 +22,17 @@
 
 See [ROADMAP.md](ROADMAP.md) for the full progression from `v0.1.0` to `v1.0.0` and beyond.
 
-## ✨ Current Features (`v0.1.0`)
+## ✨ Features (`v1.0.0-pre`)
 
-- **SQLite & PostgreSQL drivers**: Pure-Rust `rusqlite` (bundled) and `tokio-postgres` + `rustls` TLS
-- **Connection Manager**: Paste connection URIs (`postgres://...`, `sqlite://...`), environment tags (`Local`, `Dev`, `Staging`, `Production`), Read-Only flag, and **Test Connection** (server version + latency `ms`)
-- **Encrypted Credential Vault (`klpod221-vault`)**: Database passwords encrypted at rest with AES-256-GCM + OS Keychain (`.vault.key` fallback)
-- **Schema Explorer**: Hierarchical `TreeView` for databases/schemas, tables, views, columns, indexes, and foreign keys with quick filter
-- **Multi-Tab SQL Editor**: `CodeEditor` with SQL syntax highlighting, `Ctrl+Enter` execution, **Cancel Query**, execution timing, and messages pane
-- **Virtualized Data Grid**: `DataTable` supporting server-side lazy pagination/sorting/filtering for table browsing and instant local copy (`CSV`, `TSV`, `JSON`, `SQL INSERT`)
-- **Query History Drawer**: Searchable history log with one-click reopen in a new SQL tab
+- **All 6 engines in pure Rust**: **PostgreSQL** (`tokio-postgres` + `rustls`), **MySQL / MariaDB** (`mysql_async`), **SQLite** (`rusqlite` bundled), **MSSQL** (`tiberius`), **Redis** (`redis`, cursor `SCAN` + `:` key tree + CLI), and **MongoDB** (`mongodb`, flattened BSON + JSON commands)
+- **SSH Tunnel & SSL/TLS**: Built-in `russh` SSH Tunnel (Password / Private Key + Passphrase), SSL modes (`Disable`, `Prefer`, `Require`, `Verify CA`, `Verify Full`) with custom CA cert PEM
+- **Connection Manager**: Paste connection URIs (`postgres://`, `mysql://`, `mssql://`, `redis://`, `rediss://`, `mongodb://`, `sqlite://`), environment tags (`Local`, `Dev`, `Staging`, `Production`), Read-Only guard, and **Test Connection** (server version + latency `ms`)
+- **Encrypted Credential Vault (`klpod221-vault`)**: Database & SSH passwords encrypted at rest with AES-256-GCM + OS Keychain (`.vault.key` fallback)
+- **Production Safety Guard**: Strict Read-Only enforcement in `kdata-core`, environment badges, and confirmation modal for `DROP`, `TRUNCATE`, and unscoped `UPDATE`/`DELETE`
+- **Safe Inline Editing & FK Jump**: Stage row edits/deletes, **Preview SQL**, transactional **Commit/Revert**, and **Foreign Key Jump** to referenced parent rows
+- **Cell Inspector**: Right-side drawer with formatted JSON, UTC/Local timestamp conversion, Hex preview, Copy, and FK jump button
+- **Productivity**: Multi-tab SQL Editor (`Ctrl+Enter`, Cancel Query, Multi-Result-Set tabs), **SQL Formatter**, **Parameterized Queries** (`:param`), **Saved Queries**, **Query History**, **Command Palette** (`Ctrl+K`), **DDL Viewer**, `.sql` script loader, and **Workspace tab persistence**
+- **Import / Export**: Streaming export (`CSV`, `JSON`, `NDJSON`, `SQL INSERT`, `Markdown`) and `CSV`/`JSON` import
 - **Unified Flat UI**: Violet accent (`#8b5cf6` dark / `#7c3aed` light), Dark/Light mode, and built-in Update Checker
 
 ## ⌨️ Keyboard Shortcuts
@@ -38,7 +40,25 @@ See [ROADMAP.md](ROADMAP.md) for the full progression from `v0.1.0` to `v1.0.0` 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Execute active SQL query |
-| `Esc` | Close active modal |
+| `Ctrl+K` | Open Command Palette |
+| `Esc` | Close active modal / palette |
+
+## 📦 Installation
+
+### Arch Linux (AUR)
+```bash
+yay -S kdata-bin   # prebuilt binary (recommended)
+yay -S kdata       # build from source
+```
+
+### Flatpak
+Download `kdata-x86_64.flatpak` (or `kdata-aarch64.flatpak`) from [GitHub Releases](https://github.com/klpod221/kdata/releases) and install:
+```bash
+flatpak install --user kdata-x86_64.flatpak
+```
+
+### Other Platforms
+Download the latest release for **Linux** (`.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `.flatpak`), **macOS** (`aarch64` & `x86_64` `.dmg`), and **Windows** (`.exe`, `.msi`, `.zip`) from [GitHub Releases](https://github.com/klpod221/kdata/releases).
 
 ## 🚀 Development
 

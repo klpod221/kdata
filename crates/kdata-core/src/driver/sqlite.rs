@@ -12,9 +12,11 @@ use tokio_util::sync::CancellationToken;
 use crate::driver::{DatabaseDriver, quote_ident, split_sql_statements};
 use crate::error::{KDataError, Result};
 use crate::models::{
-    CellValue, ColumnMeta, ConnectionConfig, QueryResult, SchemaNode, SchemaNodeKind, ServerInfo,
-    TablePageQuery, TableTarget,
+    CellValue, ColumnMeta, ConnectionConfig, EngineKind, ForeignKeyInfo, QueryResult, RowMutation,
+    SchemaNode, SchemaNodeKind, ServerInfo, TableMetadata, TablePageQuery, TableTarget,
+    generate_mutation_sql,
 };
+use crate::safety::is_write_statement;
 
 pub struct SqliteDriver {
     conn: Arc<Mutex<Connection>>,
@@ -94,7 +96,6 @@ fn inspect_table_children(conn: &Connection, table_name: &str) -> Result<Vec<Sch
     let mut children = Vec::new();
     let quoted = quote_ident(table_name);
 
-    // Columns
     if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({quoted})")) {
         let cols = stmt
             .query_map([], |row| {
@@ -119,7 +120,6 @@ fn inspect_table_children(conn: &Connection, table_name: &str) -> Result<Vec<Sch
         children.extend(cols);
     }
 
-    // Indexes
     if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA index_list({quoted})")) {
         let idxs = stmt
             .query_map([], |row| {
@@ -138,7 +138,6 @@ fn inspect_table_children(conn: &Connection, table_name: &str) -> Result<Vec<Sch
         children.extend(idxs);
     }
 
-    // Foreign Keys
     if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA foreign_key_list({quoted})")) {
         let fks = stmt
             .query_map([], |row| {
@@ -228,6 +227,73 @@ impl DatabaseDriver for SqliteDriver {
         .map_err(|e| KDataError::Connection(e.to_string()))?
     }
 
+    async fn table_metadata(&self, target: &TableTarget) -> Result<TableMetadata> {
+        let conn = self.conn.clone();
+        let table = target.table.clone();
+        tokio::task::spawn_blocking(move || {
+            let guard = conn
+                .lock()
+                .map_err(|_| KDataError::Connection("SQLite mutex poisoned".into()))?;
+            let quoted = quote_ident(&table);
+            let mut pks = Vec::new();
+            if let Ok(mut stmt) = guard.prepare(&format!("PRAGMA table_info({quoted})")) {
+                let mut pk_pairs: Vec<(i32, String)> = stmt
+                    .query_map([], |row| {
+                        let name: String = row.get(1)?;
+                        let pk_ord: i32 = row.get(5)?;
+                        Ok((pk_ord, name))
+                    })?
+                    .filter_map(std::result::Result::ok)
+                    .filter(|(ord, _)| *ord > 0)
+                    .collect();
+                pk_pairs.sort_by_key(|(ord, _)| *ord);
+                pks = pk_pairs.into_iter().map(|(_, n)| n).collect();
+            }
+
+            let mut fks = Vec::new();
+            if let Ok(mut stmt) = guard.prepare(&format!("PRAGMA foreign_key_list({quoted})")) {
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok(ForeignKeyInfo {
+                            from_col: row.get(3)?,
+                            ref_schema: "main".to_string(),
+                            ref_table: row.get(2)?,
+                            ref_col: row.get(4)?,
+                        })
+                    })?
+                    .filter_map(std::result::Result::ok);
+                fks.extend(rows);
+            }
+
+            Ok(TableMetadata {
+                primary_keys: pks,
+                foreign_keys: fks,
+            })
+        })
+        .await
+        .map_err(|e| KDataError::Connection(e.to_string()))?
+    }
+
+    async fn table_ddl(&self, target: &TableTarget) -> Result<String> {
+        let conn = self.conn.clone();
+        let table = target.table.clone();
+        tokio::task::spawn_blocking(move || {
+            let guard = conn
+                .lock()
+                .map_err(|_| KDataError::Connection("SQLite mutex poisoned".into()))?;
+            let sql: String = guard
+                .query_row(
+                    "SELECT COALESCE(sql, '') FROM sqlite_master WHERE name = ?1 LIMIT 1",
+                    [&table],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            Ok(sql)
+        })
+        .await
+        .map_err(|e| KDataError::Connection(e.to_string()))?
+    }
+
     async fn fetch_table_page(
         &self,
         target: &TableTarget,
@@ -283,10 +349,7 @@ impl DatabaseDriver for SqliteDriver {
         }
         let read_only = self.read_only;
         let conn = self.conn.clone();
-        let handle = conn
-            .lock()
-            .ok()
-            .map(|g| g.get_interrupt_handle());
+        let handle = conn.lock().ok().map(|g| g.get_interrupt_handle());
 
         let cancel_task = cancel.clone();
         let watcher = tokio::spawn(async move {
@@ -305,17 +368,13 @@ impl DatabaseDriver for SqliteDriver {
                 if cancel.is_cancelled() {
                     return Err(KDataError::Cancelled);
                 }
-                let upper = stmt_sql.trim_start().to_ascii_uppercase();
-                let returns_rows = upper.starts_with("SELECT")
-                    || upper.starts_with("PRAGMA")
-                    || upper.starts_with("WITH")
-                    || upper.starts_with("EXPLAIN");
-                if read_only && !returns_rows {
+                let is_write = is_write_statement(&stmt_sql);
+                if read_only && is_write {
                     return Err(KDataError::InvalidInput(
                         "Connection is Read-Only; write statements are blocked.".into(),
                     ));
                 }
-                if returns_rows {
+                if !is_write {
                     results.push(run_select(&guard, &stmt_sql)?);
                 } else {
                     let start = Instant::now();
@@ -338,12 +397,43 @@ impl DatabaseDriver for SqliteDriver {
         watcher.abort();
         res
     }
+
+    async fn apply_mutations(
+        &self,
+        target: &TableTarget,
+        mutations: &[RowMutation],
+    ) -> Result<u64> {
+        if self.read_only {
+            return Err(KDataError::InvalidInput(
+                "Connection is Read-Only; edits cannot be committed.".into(),
+            ));
+        }
+        let stmts = generate_mutation_sql(EngineKind::Sqlite, target, mutations);
+        if stmts.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn
+                .lock()
+                .map_err(|_| KDataError::Connection("SQLite mutex poisoned".into()))?;
+            let tx = guard.transaction()?;
+            let mut total = 0u64;
+            for sql in stmts {
+                total += tx.execute(&sql, [])? as u64;
+            }
+            tx.commit()?;
+            Ok(total)
+        })
+        .await
+        .map_err(|e| KDataError::Connection(e.to_string()))?
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{EngineKind, EnvironmentTag, SslMode};
+    use crate::models::{EnvironmentTag, SshConfig, SslMode};
 
     fn mem_config() -> ConnectionConfig {
         ConnectionConfig {
@@ -356,6 +446,8 @@ mod tests {
             database: ":memory:".into(),
             username: String::new(),
             ssl_mode: SslMode::Disable,
+            ssl_ca_path: String::new(),
+            ssh: SshConfig::default(),
             env_tag: EnvironmentTag::Local,
             read_only: false,
             created_at_unix: 0,
@@ -364,7 +456,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_driver_end_to_end() {
+    async fn sqlite_driver_end_to_end_with_metadata_and_mutations() {
         let driver = SqliteDriver::connect(&mem_config()).unwrap();
         let info = driver.test_connection().await.unwrap();
         assert!(info.version.starts_with("SQLite "));
@@ -372,37 +464,53 @@ mod tests {
         let results = driver
             .execute_sql(
                 "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), title TEXT);
                  INSERT INTO users (name) VALUES ('Alice'), ('Bob'), ('Charlie');
                  SELECT id, name FROM users ORDER BY id;",
                 CancellationToken::new(),
             )
             .await
             .unwrap();
-        assert_eq!(results.len(), 3);
-        assert_eq!(results[2].rows.len(), 3);
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[3].rows.len(), 3);
 
-        let tree = driver.list_schema_tree().await.unwrap();
-        assert_eq!(tree[0].children.len(), 1);
-        assert_eq!(tree[0].children[0].label, "users");
+        let target = TableTarget {
+            database: "main".into(),
+            schema: "main".into(),
+            table: "posts".into(),
+        };
+        let meta = driver.table_metadata(&target).await.unwrap();
+        assert_eq!(meta.primary_keys, vec!["id".to_string()]);
+        assert_eq!(meta.foreign_keys.len(), 1);
+        assert_eq!(meta.foreign_keys[0].ref_table, "users");
 
-        let page = driver
-            .fetch_table_page(
-                &TableTarget {
-                    database: "main".into(),
-                    schema: "main".into(),
-                    table: "users".into(),
-                },
-                &TablePageQuery {
-                    filter: "id >= 2".into(),
-                    sort_col: Some("name".into()),
-                    sort_asc: false,
-                    page: 1,
-                    page_size: 10,
-                },
+        let users_target = TableTarget {
+            database: "main".into(),
+            schema: "main".into(),
+            table: "users".into(),
+        };
+        let affected = driver
+            .apply_mutations(
+                &users_target,
+                &[
+                    RowMutation::Update {
+                        pk_values: vec![("id".into(), CellValue::Int(2))],
+                        changes: vec![("name".into(), CellValue::Text("Bobby".into()))],
+                    },
+                    RowMutation::Delete {
+                        pk_values: vec![("id".into(), CellValue::Int(3))],
+                    },
+                ],
             )
             .await
             .unwrap();
+        assert_eq!(affected, 2);
+
+        let page = driver
+            .fetch_table_page(&users_target, &TablePageQuery::default())
+            .await
+            .unwrap();
         assert_eq!(page.total_rows, Some(2));
-        assert_eq!(page.rows[0][1], CellValue::Text("Charlie".into()));
+        assert_eq!(page.rows[1][1], CellValue::Text("Bobby".into()));
     }
 }

@@ -82,8 +82,8 @@ impl EngineKind {
         }
     }
 
-    pub fn is_implemented_v01(&self) -> bool {
-        matches!(self, Self::Sqlite | Self::Postgres)
+    pub fn is_implemented(&self) -> bool {
+        true
     }
 }
 
@@ -106,6 +106,15 @@ impl EnvironmentTag {
             Self::Dev => "Dev",
             Self::Staging => "Staging",
             Self::Production => "Production",
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            Self::Local => "LOCAL",
+            Self::Dev => "DEV",
+            Self::Staging => "STAGING",
+            Self::Production => "PROD",
         }
     }
 
@@ -135,16 +144,26 @@ pub enum SslMode {
     #[default]
     Prefer,
     Require,
+    VerifyCa,
+    VerifyFull,
 }
 
 impl SslMode {
-    pub const ALL: &'static [Self] = &[Self::Disable, Self::Prefer, Self::Require];
+    pub const ALL: &'static [Self] = &[
+        Self::Disable,
+        Self::Prefer,
+        Self::Require,
+        Self::VerifyCa,
+        Self::VerifyFull,
+    ];
 
     pub fn label(&self) -> &'static str {
         match self {
             Self::Disable => "Disable",
             Self::Prefer => "Prefer",
             Self::Require => "Require",
+            Self::VerifyCa => "Verify CA",
+            Self::VerifyFull => "Verify Full",
         }
     }
 
@@ -153,6 +172,8 @@ impl SslMode {
             Self::Disable => "disable",
             Self::Prefer => "prefer",
             Self::Require => "require",
+            Self::VerifyCa => "verify_ca",
+            Self::VerifyFull => "verify_full",
         }
     }
 
@@ -160,7 +181,56 @@ impl SslMode {
         match s {
             "disable" => Self::Disable,
             "require" => Self::Require,
+            "verify_ca" | "verify-ca" => Self::VerifyCa,
+            "verify_full" | "verify-full" => Self::VerifyFull,
             _ => Self::Prefer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuthKind {
+    #[default]
+    Password,
+    PrivateKey,
+}
+
+impl SshAuthKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::PrivateKey => "private_key",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "private_key" => Self::PrivateKey,
+            _ => Self::Password,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_kind: SshAuthKind,
+    pub private_key_path: String,
+}
+
+impl Default for SshConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            auth_kind: SshAuthKind::Password,
+            private_key_path: String::new(),
         }
     }
 }
@@ -180,6 +250,10 @@ pub struct ConnectionConfig {
     #[serde(default)]
     pub ssl_mode: SslMode,
     #[serde(default)]
+    pub ssl_ca_path: String,
+    #[serde(default)]
+    pub ssh: SshConfig,
+    #[serde(default)]
     pub env_tag: EnvironmentTag,
     #[serde(default)]
     pub read_only: bool,
@@ -198,15 +272,10 @@ impl ConnectionConfig {
                 }
             }
             _ => {
-                let db = if self.database.is_empty() {
-                    ""
-                } else {
-                    &self.database
-                };
-                if db.is_empty() {
+                if self.database.is_empty() {
                     format!("{}:{}", self.host, self.port)
                 } else {
-                    format!("{}:{}/{}", self.host, self.port, db)
+                    format!("{}:{}/{}", self.host, self.port, self.database)
                 }
             }
         }
@@ -216,4 +285,8 @@ impl ConnectionConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ConnectionSecret {
     pub password: String,
+    #[serde(default)]
+    pub ssh_password: String,
+    #[serde(default)]
+    pub ssh_passphrase: String,
 }

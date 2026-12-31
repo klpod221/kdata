@@ -11,6 +11,21 @@ pub enum KDataError {
     #[error("PostgreSQL error: {0}")]
     Postgres(#[from] tokio_postgres::Error),
 
+    #[error("MySQL error: {0}")]
+    Mysql(String),
+
+    #[error("MSSQL error: {0}")]
+    Mssql(String),
+
+    #[error("Redis error: {0}")]
+    Redis(String),
+
+    #[error("MongoDB error: {0}")]
+    Mongo(String),
+
+    #[error("SSH tunnel error: {0}")]
+    Ssh(String),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
