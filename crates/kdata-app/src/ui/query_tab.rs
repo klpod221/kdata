@@ -8,7 +8,8 @@ use chrono::Utc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, Styled, Window,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use kdata_core::complete::{complete_query, SuggestionKind};
 use kdata_core::format::format_sql;
@@ -25,7 +26,11 @@ use klpod221_ui::ui::code_editor::{
     CodeEditor, CompletionItem, CompletionKind, CompletionProvider, CompletionResult,
 };
 use klpod221_ui::ui::data_table::{DataCell, DataColumn, DataTable, DataTableAction};
+use klpod221_ui::ui::icon::icon;
+use klpod221_ui::ui::kbd::Kbd;
 use klpod221_ui::ui::modal::Modal;
+use klpod221_ui::ui::resize_handle::ResizeHandle;
+use klpod221_ui::ui::select::{select_field_sized, SelectOption};
 use klpod221_ui::ui::size::ControlSize;
 use klpod221_ui::ui::text_input::TextInput;
 use klpod221_ui::ui::toast::ToastKind;
@@ -72,6 +77,13 @@ fn build_completion_provider(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultPaneMode {
+    Collapsed,
+    Split,
+    Maximized,
+}
+
 pub struct QueryTab {
     pub id: String,
     pub title: String,
@@ -88,6 +100,13 @@ pub struct QueryTab {
     messages: Vec<String>,
     show_messages: bool,
     show_inspector: bool,
+    result_mode: ResultPaneMode,
+    result_height: f32,
+    resizing_result: bool,
+    drag_start_y: f32,
+    drag_start_height: f32,
+    schema_snapshot: Arc<Mutex<(EngineKind, Vec<SchemaNode>)>>,
+    active_conn_id_shared: Arc<Mutex<String>>,
     inspected: Option<InspectedCell>,
     pending_danger: Option<(String, Vec<DangerWarning>)>,
     pending_params: Option<PendingParams>,
@@ -116,17 +135,19 @@ impl QueryTab {
             (engine, schema)
         };
         let schema_snapshot = Arc::new(Mutex::new(initial_state));
+        let active_conn_id_shared = Arc::new(Mutex::new(connection_id.clone()));
         let obs_snapshot = schema_snapshot.clone();
-        let obs_conn_id = connection_id.clone();
+        let obs_conn_id = active_conn_id_shared.clone();
         cx.observe(&store, move |_this, store, cx| {
+            let cid = obs_conn_id.lock().clone();
             let s = store.read(cx);
             let engine = s
                 .connections
                 .iter()
-                .find(|c| c.id == obs_conn_id)
+                .find(|c| c.id == cid)
                 .map(|c| c.engine)
                 .unwrap_or(EngineKind::Sqlite);
-            let schema = s.schema_trees.get(&obs_conn_id).cloned().unwrap_or_default();
+            let schema = s.schema_trees.get(&cid).cloned().unwrap_or_default();
             *obs_snapshot.lock() = (engine, schema);
         })
         .detach();
@@ -134,7 +155,7 @@ impl QueryTab {
         let editor = cx.new(|cx| {
             CodeEditor::new(&initial_sql, "query.sql", cx)
                 .with_completion_triggers(vec!['.', '$'])
-                .with_completion_provider(build_completion_provider(schema_snapshot))
+                .with_completion_provider(build_completion_provider(schema_snapshot.clone()))
         });
         let ent = cx.entity().clone();
         let grid = cx.new(|cx| {
@@ -163,6 +184,13 @@ impl QueryTab {
             messages: Vec::new(),
             show_messages: false,
             show_inspector: false,
+            result_mode: ResultPaneMode::Collapsed,
+            result_height: 300.0,
+            resizing_result: false,
+            drag_start_y: 0.0,
+            drag_start_height: 300.0,
+            schema_snapshot,
+            active_conn_id_shared,
             inspected: None,
             pending_danger: None,
             pending_params: None,
@@ -434,6 +462,9 @@ impl QueryTab {
                         let msg = err.to_string();
                         tab.messages = vec![msg.clone()];
                         tab.show_messages = true;
+                        if tab.result_mode == ResultPaneMode::Collapsed {
+                            tab.result_mode = ResultPaneMode::Split;
+                        }
                         tab.grid.update(cx, |g, cx| g.set_loading(false, cx));
                         store.update(cx, |s, cx| {
                             s.record_history(
@@ -457,6 +488,9 @@ impl QueryTab {
                         let msg = format!("Query task failed: {join_err}");
                         tab.messages = vec![msg.clone()];
                         tab.show_messages = true;
+                        if tab.result_mode == ResultPaneMode::Collapsed {
+                            tab.result_mode = ResultPaneMode::Split;
+                        }
                         tab.grid.update(cx, |g, cx| g.set_loading(false, cx));
                     }
                 }
@@ -529,6 +563,9 @@ impl QueryTab {
         }
         self.messages = msgs;
         self.all_results = results;
+        if self.result_mode == ResultPaneMode::Collapsed {
+            self.result_mode = ResultPaneMode::Split;
+        }
 
         if let Some(idx) = self
             .all_results
@@ -542,10 +579,67 @@ impl QueryTab {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.control && event.keystroke.key == "enter" {
-            self.run_query(cx);
+    fn set_connection(&mut self, conn_id: String, cx: &mut Context<Self>) {
+        self.connection_id = conn_id.clone();
+        *self.active_conn_id_shared.lock() = conn_id.clone();
+        let store = AppStoreHandle::get(cx);
+        let (engine, schema, is_connected) = {
+            let s = store.read(cx);
+            let engine = s
+                .connections
+                .iter()
+                .find(|c| c.id == conn_id)
+                .map(|c| c.engine)
+                .unwrap_or(EngineKind::Sqlite);
+            let schema = s.schema_trees.get(&conn_id).cloned().unwrap_or_default();
+            let connected = s.active_drivers.contains_key(&conn_id);
+            (engine, schema, connected)
+        };
+        *self.schema_snapshot.lock() = (engine, schema);
+        if !conn_id.is_empty() && !is_connected {
+            store.update(cx, |s, cx| s.connect_connection(conn_id, cx));
         }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.control {
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    self.run_query(cx);
+                    cx.stop_propagation();
+                }
+                "j" => {
+                    self.result_mode = match self.result_mode {
+                        ResultPaneMode::Collapsed => ResultPaneMode::Split,
+                        ResultPaneMode::Split | ResultPaneMode::Maximized => {
+                            ResultPaneMode::Collapsed
+                        }
+                    };
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resizing_result {
+            let cur_y: f32 = ev.position.y.into();
+            let delta = self.drag_start_y - cur_y;
+            self.result_height = (self.drag_start_height + delta).clamp(120.0, 680.0);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.resizing_result = false;
     }
 }
 
@@ -560,14 +654,37 @@ impl Render for QueryTab {
         let result_count = self.all_results.len();
         let active_idx = self.active_result_idx;
 
-        let (conn_label, env_badge, read_only) = AppStoreHandle::get(cx)
-            .read(cx)
-            .connections
-            .iter()
-            .find(|cfg| cfg.id == self.connection_id)
-            .map(|cfg| (cfg.name.clone(), cfg.env_tag.short_label(), cfg.read_only))
-            .unwrap_or_else(|| ("Disconnected".to_string(), "", false));
+        let result_mode = self.result_mode;
+        let result_height = self.result_height;
+        let resizing_result = self.resizing_result;
+        let msg_count = self.messages.len();
+        let has_results = !self.all_results.is_empty();
 
+        let (conn_options, selected_conn, env_badge, read_only) = {
+            let s = AppStoreHandle::get(cx).read(cx);
+            let opts: Vec<SelectOption> = s
+                .connections
+                .iter()
+                .map(|cfg| {
+                    let connected = s.active_drivers.contains_key(&cfg.id);
+                    let suffix = if connected { "" } else { " (offline)" };
+                    SelectOption::new(
+                        cfg.id.clone(),
+                        format!("[{}] {}{suffix}", cfg.engine.short_badge(), cfg.name),
+                    )
+                })
+                .collect();
+            let sel = (!self.connection_id.is_empty()).then(|| self.connection_id.clone());
+            let (env_b, ro) = s
+                .connections
+                .iter()
+                .find(|cfg| cfg.id == self.connection_id)
+                .map(|cfg| (cfg.env_tag.short_label(), cfg.read_only))
+                .unwrap_or(("", false));
+            (opts, sel, env_b, ro)
+        };
+
+        let self_conn = cx.entity().clone();
         let self_run = cx.entity().clone();
         let self_cancel = cx.entity().clone();
         let self_fmt = cx.entity().clone();
@@ -578,6 +695,8 @@ impl Render for QueryTab {
         let self_msg = cx.entity().clone();
         let self_insp = cx.entity().clone();
         let self_insp_close = cx.entity().clone();
+        let self_max = cx.entity().clone();
+        let self_toggle = cx.entity().clone();
         let self_danger_cancel = cx.entity().clone();
         let self_danger_run = cx.entity().clone();
         let self_param_cancel = cx.entity().clone();
@@ -585,9 +704,10 @@ impl Render for QueryTab {
 
         let param_modal = self.pending_params.clone().map(|(sql, inputs)| {
             let body = div()
+                .p_5()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .children(inputs.iter().map(|(name, input)| {
                     div()
                         .flex()
@@ -643,9 +763,10 @@ impl Render for QueryTab {
 
         let danger_modal = self.pending_danger.clone().map(|(sql, warnings)| {
             let body = div()
+                .p_5()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .child(
                     div()
                         .text_xs()
@@ -700,6 +821,341 @@ impl Render for QueryTab {
 
         let self_res_tabs = cx.entity().clone();
 
+        let editor_toolbar = div()
+            .h(px(36.0))
+            .min_h(px(36.0))
+            .px_3()
+            .bg(c.bg_secondary)
+            .border_b_1()
+            .border_color(c.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(if running {
+                        Button::new("query-cancel", "Cancel")
+                            .icon("square")
+                            .size(ControlSize::Sm)
+                            .danger()
+                            .on_click(move |_, cx| {
+                                self_cancel.update(cx, |this, cx| this.cancel_query(cx));
+                            })
+                    } else {
+                        Button::new("query-run", "Run")
+                            .icon("play")
+                            .size(ControlSize::Sm)
+                            .primary()
+                            .on_click(move |_, cx| {
+                                self_run.update(cx, |this, cx| this.run_query(cx));
+                            })
+                    })
+                    .child(
+                        div().w(px(210.0)).flex_shrink_0().child(select_field_sized(
+                            "query-conn-select",
+                            conn_options,
+                            selected_conn,
+                            "Select connection...",
+                            Some("database"),
+                            ControlSize::Sm,
+                            move |cid, _w, cx| {
+                                self_conn.update(cx, |tab, cx| tab.set_connection(cid, cx));
+                            },
+                        )),
+                    )
+                    .child(
+                        Button::new("query-fmt", "Format")
+                            .icon("type")
+                            .size(ControlSize::Xs)
+                            .ghost()
+                            .on_click(move |_, cx| {
+                                self_fmt.update(cx, |t, cx| t.format_editor(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("query-save", "Save")
+                            .icon("save")
+                            .size(ControlSize::Xs)
+                            .ghost()
+                            .on_click(move |_, cx| {
+                                self_save.update(cx, |t, cx| t.save_snippet(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("query-open-sql", "Open .sql")
+                            .icon("folder-open")
+                            .size(ControlSize::Xs)
+                            .ghost()
+                            .on_click(move |_, cx| {
+                                self_open.update(cx, |t, cx| t.open_sql_file(cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .when(!env_badge.is_empty(), |el| el.child(Badge::new(env_badge).xs()))
+                    .when(read_only, |el| el.child(Badge::new("RO").xs()))
+                    .child(Kbd::new("Ctrl+Enter")),
+            );
+
+        let result_header = div()
+            .h(px(32.0))
+            .min_h(px(32.0))
+            .px_2()
+            .bg(c.bg_secondary)
+            .border_t_1()
+            .when(result_mode != ResultPaneMode::Collapsed, |el| {
+                el.border_b_1()
+            })
+            .border_color(c.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(result_count <= 1, |el| {
+                        let self_g = self_grid.clone();
+                        el.child(
+                            Button::new("tab-res-grid", "Results")
+                                .icon("layout-grid")
+                                .size(ControlSize::Xs)
+                                .ghost()
+                                .active(!show_messages && result_mode != ResultPaneMode::Collapsed)
+                                .on_click(move |_, cx| {
+                                    self_g.update(cx, |this, cx| {
+                                        this.show_messages = false;
+                                        if this.result_mode == ResultPaneMode::Collapsed {
+                                            this.result_mode = ResultPaneMode::Split;
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    .when(result_count > 1, |el| {
+                        el.children((0..result_count).map(|i| {
+                            let ent = self_res_tabs.clone();
+                            Button::new(
+                                SharedString::from(format!("res-set-{i}")),
+                                format!("Result {}", i + 1),
+                            )
+                            .size(ControlSize::Xs)
+                            .ghost()
+                            .active(
+                                !show_messages
+                                    && active_idx == i
+                                    && result_mode != ResultPaneMode::Collapsed,
+                            )
+                            .on_click(move |_, cx| {
+                                ent.update(cx, |t, cx| {
+                                    if t.result_mode == ResultPaneMode::Collapsed {
+                                        t.result_mode = ResultPaneMode::Split;
+                                    }
+                                    t.show_result_at(i, cx);
+                                });
+                            })
+                        }))
+                    })
+                    .child(
+                        Button::new(
+                            "tab-res-msg",
+                            if msg_count > 0 {
+                                format!("Output ({msg_count})")
+                            } else {
+                                "Output".to_string()
+                            },
+                        )
+                        .icon("terminal")
+                        .size(ControlSize::Xs)
+                        .ghost()
+                        .active(show_messages && result_mode != ResultPaneMode::Collapsed)
+                        .on_click(move |_, cx| {
+                            self_msg.update(cx, |this, cx| {
+                                this.show_messages = true;
+                                if this.result_mode == ResultPaneMode::Collapsed {
+                                    this.result_mode = ResultPaneMode::Split;
+                                }
+                                cx.notify();
+                            });
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when_some(row_count, |el, n| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(c.text_muted)
+                                .child(format!("{n} rows")),
+                        )
+                    })
+                    .when_some(elapsed, |el, ms| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(c.text_dim)
+                                .child(format!("{ms} ms")),
+                        )
+                    })
+                    .when(has_results, |el| {
+                        el.child(
+                            Button::new("query-export", "Export")
+                                .icon("download")
+                                .size(ControlSize::Xs)
+                                .ghost()
+                                .on_click(move |_, cx| {
+                                    self_exp.update(cx, |t, cx| t.export_active_result(cx));
+                                }),
+                        )
+                    })
+                    .when(result_mode != ResultPaneMode::Collapsed, |el| {
+                        el.child(
+                            Button::icon_only("tab-q-insp", "panel-right-open")
+                                .size(ControlSize::Xs)
+                                .active(show_inspector)
+                                .on_click(move |_, cx| {
+                                    self_insp.update(cx, |this, cx| {
+                                        this.show_inspector = !this.show_inspector;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    .child(
+                        Button::icon_only(
+                            "tab-q-max",
+                            if result_mode == ResultPaneMode::Maximized {
+                                "square-split-horizontal"
+                            } else {
+                                "maximize-2"
+                            },
+                        )
+                        .size(ControlSize::Xs)
+                        .on_click(move |_, cx| {
+                            self_max.update(cx, |this, cx| {
+                                this.result_mode = match this.result_mode {
+                                    ResultPaneMode::Maximized => ResultPaneMode::Split,
+                                    ResultPaneMode::Collapsed | ResultPaneMode::Split => {
+                                        ResultPaneMode::Maximized
+                                    }
+                                };
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .child(
+                        Button::icon_only(
+                            "tab-q-toggle-res",
+                            if result_mode == ResultPaneMode::Collapsed {
+                                "chevron-up"
+                            } else {
+                                "chevron-down"
+                            },
+                        )
+                        .size(ControlSize::Xs)
+                        .on_click(move |_, cx| {
+                            self_toggle.update(cx, |this, cx| {
+                                this.result_mode = match this.result_mode {
+                                    ResultPaneMode::Collapsed => ResultPaneMode::Split,
+                                    ResultPaneMode::Split | ResultPaneMode::Maximized => {
+                                        ResultPaneMode::Collapsed
+                                    }
+                                };
+                                cx.notify();
+                            });
+                        }),
+                    ),
+            );
+
+        let result_body = if show_messages {
+            if self.messages.is_empty() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(c.bg_primary)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(icon("terminal", 24.0, c.text_dim))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.text_muted)
+                            .child("No output messages yet"),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .id("query-output-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .bg(c.bg_primary)
+                    .font_family("FiraCode Nerd Font")
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(self.messages.iter().map(|m| {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(c.text_secondary)
+                            .child(m.clone())
+                    }))
+                    .into_any_element()
+            }
+        } else if !has_results {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .bg(c.bg_primary)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(icon("layout-grid", 26.0, c.text_dim))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.text_muted)
+                        .child("Run a query with Ctrl+Enter to view results"),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.grid.clone())
+                .into_any_element()
+        };
+
         div()
             .relative()
             .flex_1()
@@ -709,230 +1165,74 @@ impl Render for QueryTab {
             .flex_col()
             .bg(c.bg_primary)
             .on_key_down(cx.listener(Self::on_key_down))
-            .child(
-                div()
-                    .h(px(36.0))
-                    .min_h(px(36.0))
-                    .px_3()
-                    .bg(c.bg_secondary)
-                    .border_b_1()
-                    .border_color(c.border_subtle)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(if running {
-                                Button::new("query-cancel", "Cancel")
-                                    .icon("square")
-                                    .size(ControlSize::Sm)
-                                    .danger()
-                                    .on_click(move |_, cx| {
-                                        self_cancel.update(cx, |this, cx| this.cancel_query(cx));
-                                    })
-                            } else {
-                                Button::new("query-run", "Run")
-                                    .icon("play")
-                                    .size(ControlSize::Sm)
-                                    .primary()
-                                    .on_click(move |_, cx| {
-                                        self_run.update(cx, |this, cx| this.run_query(cx));
-                                    })
-                            })
-                            .child(
-                                Button::new("query-fmt", "Format")
-                                    .icon("type")
-                                    .size(ControlSize::Xs)
-                                    .ghost()
-                                    .on_click(move |_, cx| {
-                                        self_fmt.update(cx, |t, cx| t.format_editor(cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("query-save", "Save")
-                                    .icon("save")
-                                    .size(ControlSize::Xs)
-                                    .ghost()
-                                    .on_click(move |_, cx| {
-                                        self_save.update(cx, |t, cx| t.save_snippet(cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("query-open-sql", "Open .sql")
-                                    .icon("folder-open")
-                                    .size(ControlSize::Xs)
-                                    .ghost()
-                                    .on_click(move |_, cx| {
-                                        self_open.update(cx, |t, cx| t.open_sql_file(cx));
-                                    }),
-                            )
-                            .child(Badge::new(conn_label).xs())
-                            .when(!env_badge.is_empty(), |el| el.child(Badge::new(env_badge).xs()))
-                            .when(read_only, |el| el.child(Badge::new("RO").xs())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .when_some(row_count, |el, n| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.text_muted)
-                                        .child(format!("{n} rows")),
-                                )
-                            })
-                            .when_some(elapsed, |el, ms| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.text_muted)
-                                        .child(format!("{ms} ms")),
-                                )
-                            })
-                            .child(
-                                Button::new("query-export", "Export")
-                                    .icon("download")
-                                    .size(ControlSize::Xs)
-                                    .ghost()
-                                    .on_click(move |_, cx| {
-                                        self_exp.update(cx, |t, cx| t.export_active_result(cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("tab-res-grid", "Results")
-                                    .size(ControlSize::Xs)
-                                    .ghost()
-                                    .active(!show_messages)
-                                    .on_click(move |_, cx| {
-                                        self_grid.update(cx, |this, cx| {
-                                            this.show_messages = false;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("tab-res-msg", "Messages")
-                                    .size(ControlSize::Xs)
-                                    .ghost()
-                                    .active(show_messages)
-                                    .on_click(move |_, cx| {
-                                        self_msg.update(cx, |this, cx| {
-                                            this.show_messages = true;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::icon_only("tab-q-insp", "panel-right-open")
-                                    .size(ControlSize::Xs)
-                                    .active(show_inspector)
-                                    .on_click(move |_, cx| {
-                                        self_insp.update(cx, |this, cx| {
-                                            this.show_inspector = !this.show_inspector;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .h(px(220.0))
-                    .min_h(px(120.0))
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .border_b_1()
-                    .border_color(c.border_subtle)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.editor.clone()),
-                    ),
-            )
-            .when(result_count > 1, |el| {
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .child(editor_toolbar)
+            .when(result_mode != ResultPaneMode::Maximized, |el| {
                 el.child(
                     div()
-                        .h(px(28.0))
-                        .px_2()
-                        .bg(c.bg_secondary)
-                        .border_b_1()
-                        .border_color(c.border_subtle)
+                        .flex_1()
+                        .min_h(px(100.0))
+                        .w_full()
                         .flex()
-                        .items_center()
-                        .gap_1()
-                        .children((0..result_count).map(|i| {
-                            let ent = self_res_tabs.clone();
-                            Button::new(
-                                SharedString::from(format!("res-set-{i}")),
-                                format!("Result {}", i + 1),
-                            )
-                            .size(ControlSize::Xs)
-                            .ghost()
-                            .active(active_idx == i)
-                            .on_click(move |_, cx| {
-                                ent.update(cx, |t, cx| t.show_result_at(i, cx));
-                            })
+                        .flex_col()
+                        .child(self.editor.clone()),
+                )
+            })
+            .when(result_mode == ResultPaneMode::Split, |el| {
+                el.child(
+                    ResizeHandle::horizontal("query-result-resize")
+                        .active(resizing_result)
+                        .on_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                            this.resizing_result = true;
+                            this.drag_start_y = ev.position.y.into();
+                            this.drag_start_height = this.result_height;
                         })),
                 )
             })
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
                     .w_full()
                     .flex()
-                    .child(if show_messages {
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .p_3()
-                            .bg(c.bg_primary)
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .children(self.messages.iter().map(|m| {
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(c.text_secondary)
-                                    .child(m.clone())
-                            }))
-                    } else {
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .child(self.grid.clone())
+                    .flex_col()
+                    .flex_shrink_0()
+                    .when(result_mode == ResultPaneMode::Collapsed, |el| {
+                        el.h(px(32.0))
                     })
-                    .when(show_inspector, |el| {
-                        let cell = self.inspected.clone().unwrap_or(InspectedCell {
-                            column: "None".to_string(),
-                            value: None,
-                            fk: None,
-                        });
-                        el.child(render_cell_inspector(
-                            &cell,
-                            move |_, cx| {
-                                self_insp_close.update(cx, |this, cx| {
-                                    this.show_inspector = false;
-                                    cx.notify();
-                                });
-                            },
-                            None,
-                            cx,
-                        ))
+                    .when(result_mode == ResultPaneMode::Split, |el| {
+                        el.h(px(result_height)).min_h(px(120.0))
+                    })
+                    .when(result_mode == ResultPaneMode::Maximized, |el| {
+                        el.flex_1().min_h_0()
+                    })
+                    .child(result_header)
+                    .when(result_mode != ResultPaneMode::Collapsed, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .child(result_body)
+                                .when(show_inspector, |el| {
+                                    let cell = self.inspected.clone().unwrap_or(InspectedCell {
+                                        column: "None".to_string(),
+                                        value: None,
+                                        fk: None,
+                                    });
+                                    el.child(render_cell_inspector(
+                                        &cell,
+                                        move |_, cx| {
+                                            self_insp_close.update(cx, |this, cx| {
+                                                this.show_inspector = false;
+                                                cx.notify();
+                                            });
+                                        },
+                                        None,
+                                        cx,
+                                    ))
+                                }),
+                        )
                     }),
             )
             .when_some(param_modal, |el, m| el.child(m))

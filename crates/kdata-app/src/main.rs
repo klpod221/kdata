@@ -17,6 +17,7 @@ use kdata_core::storage::MetadataStore;
 use kdata_core::vault::CredentialVault;
 use klpod221_core::logging::{self, LogConfig};
 use klpod221_gpui::{apply_theme, TokioRuntime};
+use klpod221_ui::ui::context_menu::{ContextMenuStore, ContextMenuStoreHandle};
 use klpod221_ui::{CompositeAssetSource, UiKitAssets};
 use parking_lot::Mutex;
 
@@ -106,6 +107,9 @@ fn main() {
         });
         let store_for_upd = store.clone();
         cx.set_global(AppStoreHandle(store));
+
+        let ctx_menu = cx.new(|_| ContextMenuStore::default());
+        cx.set_global(ContextMenuStoreHandle(ctx_menu));
 
         open_main_window(cx);
         store_for_upd.update(cx, |s, cx| s.check_for_updates(true, cx));

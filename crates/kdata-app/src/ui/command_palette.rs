@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, px, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use kdata_core::models::{SchemaNode, SchemaNodeKind, TableTarget};
 use klpod221_ui::theme::Theme;
@@ -13,7 +13,7 @@ use klpod221_ui::ui::badge::Badge;
 use klpod221_ui::ui::icon::icon;
 use klpod221_ui::ui::modal::Modal;
 use klpod221_ui::ui::size::ControlSize;
-use klpod221_ui::ui::text_input::TextInput;
+use klpod221_ui::ui::text_input::{TextInput, TextInputAction};
 
 use crate::state::{ActiveModal, AppStoreHandle};
 
@@ -27,6 +27,7 @@ pub struct PaletteCallbacks {
     pub on_open_saved: OpenSavedPaletteCb,
 }
 
+#[derive(Clone)]
 enum PaletteEntryKind {
     NewConn,
     NewQuery,
@@ -74,25 +75,47 @@ fn collect_tables(conn_id: &str, nodes: &[SchemaNode], out: &mut Vec<PaletteItem
 pub struct CommandPalette {
     input: Entity<TextInput>,
     callbacks: PaletteCallbacks,
+    selected_idx: usize,
+    needs_focus: bool,
 }
 
 impl CommandPalette {
     pub fn new(callbacks: PaletteCallbacks, cx: &mut Context<Self>) -> Self {
+        let ent_submit = cx.entity().clone();
         let input = cx.new(|cx| {
             TextInput::new("Search tables, connections, saved queries, actions...", cx)
                 .size(ControlSize::Md)
                 .with_left_icon("search")
+                .with_on_event(move |action, window, cx| match action {
+                    TextInputAction::Changed => {
+                        ent_submit.update(cx, |this, cx| {
+                            this.selected_idx = 0;
+                            cx.notify();
+                        });
+                    }
+                    TextInputAction::Submit(_) => {
+                        ent_submit.update(cx, |this, cx| this.execute_selected(window, cx));
+                    }
+                    TextInputAction::Escape => {
+                        AppStoreHandle::get(cx).update(cx, |s, cx| {
+                            s.show_palette = false;
+                            cx.notify();
+                        });
+                    }
+                    _ => {}
+                })
         });
-        Self { input, callbacks }
+        Self {
+            input,
+            callbacks,
+            selected_idx: 0,
+            needs_focus: true,
+        }
     }
-}
 
-impl Render for CommandPalette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Theme::active(cx).colors;
+    fn filtered_items(&self, cx: &App) -> Vec<PaletteItem> {
         let query = self.input.read(cx).value().trim().to_ascii_lowercase();
         let store = AppStoreHandle::get(cx);
-
         let mut items = vec![
             PaletteItem {
                 id: "act-new-conn".into(),
@@ -153,7 +176,7 @@ impl Render for CommandPalette {
             }
         }
 
-        let filtered: Vec<PaletteItem> = items
+        items
             .into_iter()
             .filter(|item| {
                 query.is_empty()
@@ -161,17 +184,114 @@ impl Render for CommandPalette {
                     || item.badge.to_ascii_lowercase().contains(&query)
             })
             .take(20)
-            .collect();
+            .collect()
+    }
 
-        let on_new_q = self.callbacks.on_new_query.clone();
-        let on_open_tbl = self.callbacks.on_open_table.clone();
-        let on_open_saved = self.callbacks.on_open_saved.clone();
-        let store_close = store.clone();
+    fn execute_kind(&self, kind: &PaletteEntryKind, window: &mut Window, cx: &mut App) {
+        let store = AppStoreHandle::get(cx);
+        store.update(cx, |s, cx| {
+            s.show_palette = false;
+            cx.notify();
+        });
+        match kind {
+            PaletteEntryKind::NewConn => {
+                store.update(cx, |s, cx| {
+                    s.active_modal = ActiveModal::Connection(None);
+                    cx.notify();
+                });
+            }
+            PaletteEntryKind::NewQuery => (self.callbacks.on_new_query)(window, cx),
+            PaletteEntryKind::ToggleHistory => {
+                store.update(cx, |s, cx| {
+                    s.show_history = !s.show_history;
+                    cx.notify();
+                });
+            }
+            PaletteEntryKind::Settings => {
+                store.update(cx, |s, cx| {
+                    s.active_modal = ActiveModal::Settings;
+                    cx.notify();
+                });
+            }
+            PaletteEntryKind::Connect(id) => {
+                store.update(cx, |s, cx| {
+                    s.connect_connection(id.clone(), cx);
+                });
+            }
+            PaletteEntryKind::OpenTable(cid, target) => {
+                (self.callbacks.on_open_table)(cid.clone(), target.clone(), window, cx);
+            }
+            PaletteEntryKind::OpenSaved(cid, db, sql) => {
+                (self.callbacks.on_open_saved)(cid.clone(), db.clone(), sql.clone(), window, cx);
+            }
+        }
+    }
+
+    fn execute_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filtered = self.filtered_items(cx);
+        if let Some(item) = filtered.get(self.selected_idx.min(filtered.len().saturating_sub(1))) {
+            let kind = item.kind.clone();
+            self.execute_kind(&kind, window, cx);
+        }
+    }
+
+    fn on_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let len = self.filtered_items(cx).len();
+        match event.keystroke.key.as_str() {
+            "up" if len > 0 => {
+                self.selected_idx = if self.selected_idx == 0 {
+                    len - 1
+                } else {
+                    self.selected_idx - 1
+                };
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "down" if len > 0 => {
+                self.selected_idx = (self.selected_idx + 1) % len;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "enter" => {
+                self.execute_selected(window, cx);
+                cx.stop_propagation();
+            }
+            "escape" => {
+                AppStoreHandle::get(cx).update(cx, |s, cx| {
+                    s.show_palette = false;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Render for CommandPalette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_focus {
+            self.needs_focus = false;
+            let fh = self.input.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+        }
+        let c = Theme::active(cx).colors;
+        let filtered = self.filtered_items(cx);
+        let selected_idx = self.selected_idx.min(filtered.len().saturating_sub(1));
+        let store_close = AppStoreHandle::get(cx);
+        let self_ent = cx.entity().clone();
 
         let body = div()
+            .p_4()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
+            .on_key_down(cx.listener(Self::on_key_down))
             .child(self.input.clone())
             .child(
                 div()
@@ -181,11 +301,9 @@ impl Render for CommandPalette {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .children(filtered.into_iter().map(|item| {
-                        let s_click = store.clone();
-                        let q_cb = on_new_q.clone();
-                        let t_cb = on_open_tbl.clone();
-                        let sq_cb = on_open_saved.clone();
+                    .children(filtered.into_iter().enumerate().map(|(idx, item)| {
+                        let is_sel = idx == selected_idx;
+                        let ent_exec = self_ent.clone();
                         let kind = item.kind;
                         div()
                             .id(SharedString::from(item.id))
@@ -193,55 +311,31 @@ impl Render for CommandPalette {
                             .py_1p5()
                             .rounded_md()
                             .cursor_pointer()
+                            .bg(if is_sel {
+                                c.accent_bg
+                            } else {
+                                gpui::Rgba::from(gpui::transparent_black())
+                            })
                             .hover(|s| s.bg(c.surface_hover))
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_2()
                             .on_click(move |_, window, cx| {
-                                s_click.update(cx, |s, cx| {
-                                    s.show_palette = false;
-                                    cx.notify();
+                                ent_exec.update(cx, |this, cx| {
+                                    this.execute_kind(&kind, window, cx);
                                 });
-                                match &kind {
-                                    PaletteEntryKind::NewConn => {
-                                        s_click.update(cx, |s, cx| {
-                                            s.active_modal = ActiveModal::Connection(None);
-                                            cx.notify();
-                                        });
-                                    }
-                                    PaletteEntryKind::NewQuery => q_cb(window, cx),
-                                    PaletteEntryKind::ToggleHistory => {
-                                        s_click.update(cx, |s, cx| {
-                                            s.show_history = !s.show_history;
-                                            cx.notify();
-                                        });
-                                    }
-                                    PaletteEntryKind::Settings => {
-                                        s_click.update(cx, |s, cx| {
-                                            s.active_modal = ActiveModal::Settings;
-                                            cx.notify();
-                                        });
-                                    }
-                                    PaletteEntryKind::Connect(id) => {
-                                        s_click.update(cx, |s, cx| {
-                                            s.connect_connection(id.clone(), cx);
-                                        });
-                                    }
-                                    PaletteEntryKind::OpenTable(cid, target) => {
-                                        t_cb(cid.clone(), target.clone(), window, cx);
-                                    }
-                                    PaletteEntryKind::OpenSaved(cid, db, sql) => {
-                                        sq_cb(cid.clone(), db.clone(), sql.clone(), window, cx);
-                                    }
-                                }
                             })
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(icon(item.icon, 13.0, c.text_muted))
+                                    .child(icon(
+                                        item.icon,
+                                        13.0,
+                                        if is_sel { c.accent } else { c.text_muted },
+                                    ))
                                     .child(
                                         div()
                                             .text_xs()
@@ -254,7 +348,7 @@ impl Render for CommandPalette {
                     })),
             );
 
-        Modal::new("Command Palette (Ctrl+K)", px(520.0), px(460.0), body)
+        Modal::new("Command Palette (Ctrl+K)", px(540.0), px(460.0), body)
             .icon("command")
             .on_close(move |_, cx| {
                 store_close.update(cx, |s, cx| {

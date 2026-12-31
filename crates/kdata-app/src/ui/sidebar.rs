@@ -6,16 +6,19 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, AnyElement, App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, ClipboardItem, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window,
 };
 use kdata_core::models::{ConnectionConfig, EnvironmentTag, SchemaNode, SchemaNodeKind, TableTarget};
 use klpod221_ui::theme::Theme;
 use klpod221_ui::ui::badge::Badge;
 use klpod221_ui::ui::button::Button;
+use klpod221_ui::ui::context_menu::{context_menu_store, ContextMenuItem};
 use klpod221_ui::ui::icon::icon;
 use klpod221_ui::ui::size::ControlSize;
 use klpod221_ui::ui::text_input::TextInput;
+use klpod221_ui::ui::toast::ToastKind;
 use klpod221_ui::ui::tree_view::TreeNode;
 
 use crate::state::{ActiveModal, AppStore, AppStoreHandle};
@@ -38,6 +41,7 @@ struct SchemaTreeCtx<'a> {
     expanded: &'a HashSet<String>,
     store: &'a Entity<AppStore>,
     on_open_table: &'a OpenTableCb,
+    on_new_query: &'a NewQueryCb,
 }
 
 fn render_schema_nodes(
@@ -97,13 +101,64 @@ fn render_schema_nodes(
             tree_node = tree_node.badge(node.detail.clone());
         }
 
+        let ctx_target = target_opt.clone();
+        let ctx_cid = ctx.conn_id.to_string();
+        let ctx_open = ctx.on_open_table.clone();
+        let ctx_q = ctx.on_new_query.clone();
+        let ctx_store = ctx.store.clone();
+        let ctx_name = node.label.clone();
+
         if let Some(target) = target_opt {
             tree_node = tree_node.on_double_click(move |window, cx| {
                 on_open(cid.clone(), target.clone(), window, cx);
             });
         }
 
-        out.push(tree_node.into_any_element());
+        if let Some(target_for_menu) = ctx_target {
+            out.push(
+                div()
+                    .w_full()
+                    .on_mouse_down(MouseButton::Right, move |ev, _w, cx| {
+                        let t_open = target_for_menu.clone();
+                        let t_db = target_for_menu.database.clone();
+                        let cid_open = ctx_cid.clone();
+                        let cid_q = ctx_cid.clone();
+                        let name_copy = ctx_name.clone();
+                        let open_cb = ctx_open.clone();
+                        let q_cb = ctx_q.clone();
+                        let s_toast = ctx_store.clone();
+                        let items = vec![
+                            ContextMenuItem::new("tbl-open", "Open Table Data", move |w, cx| {
+                                open_cb(cid_open.clone(), t_open.clone(), w, cx);
+                            })
+                            .icon("layout-grid"),
+                            ContextMenuItem::new("tbl-query", "New Query", move |w, cx| {
+                                q_cb(cid_q.clone(), t_db.clone(), w, cx);
+                            })
+                            .icon("terminal"),
+                            ContextMenuItem::new("tbl-copy", "Copy Name", move |_, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(name_copy.clone()));
+                                s_toast.update(cx, |s, cx| {
+                                    s.push_toast(
+                                        ToastKind::Info,
+                                        format!("Copied '{name_copy}'"),
+                                        cx,
+                                    );
+                                });
+                            })
+                            .icon("copy")
+                            .divider_before(),
+                        ];
+                        let pos = ev.position;
+                        context_menu_store(cx).update(cx, |m, cx| m.show(pos, items, cx));
+                        cx.stop_propagation();
+                    })
+                    .child(tree_node)
+                    .into_any_element(),
+            );
+        } else {
+            out.push(tree_node.into_any_element());
+        }
 
         if expandable && (is_expanded || has_matching_child) {
             render_schema_nodes(ctx, &node.children, depth + 1, out);
@@ -149,6 +204,19 @@ pub fn render_sidebar(
 
         let store_disc = store.clone();
         let cid_disc = conn.id.clone();
+        let cid_ctx_conn = conn.id.clone();
+        let cid_ctx_q = conn.id.clone();
+        let cid_ctx_ref = conn.id.clone();
+        let cid_ctx_del = conn.id.clone();
+        let conn_db_ctx = conn.database.clone();
+        let conn_for_ctx_edit = conn.clone();
+        let s_ctx_conn = store.clone();
+        let s_ctx_disc = store_disc.clone();
+        let s_ctx_ref = store_refresh.clone();
+        let s_ctx_edit = store_edit.clone();
+        let s_ctx_del = store_del.clone();
+        let on_q_ctx = on_new_query.clone();
+
         let status_dot = if is_connected {
             env_dot_color(conn.env_tag)
         } else if is_connecting {
@@ -168,6 +236,70 @@ pub fn render_sidebar(
                 .items_center()
                 .justify_between()
                 .gap_1()
+                .on_mouse_down(MouseButton::Right, move |ev, _w, cx| {
+                    let mut items = Vec::new();
+                    if is_connected {
+                        let s_d = s_ctx_disc.clone();
+                        let cid_d = cid_ctx_conn.clone();
+                        items.push(
+                            ContextMenuItem::new("conn-ctx-disc", "Disconnect", move |_, cx| {
+                                s_d.update(cx, |s, cx| s.disconnect_connection(&cid_d, cx));
+                            })
+                            .icon("unplug"),
+                        );
+                        let s_r = s_ctx_ref.clone();
+                        let cid_r = cid_ctx_ref.clone();
+                        items.push(
+                            ContextMenuItem::new("conn-ctx-ref", "Refresh Schema", move |_, cx| {
+                                s_r.update(cx, |s, cx| s.refresh_schema(cid_r.clone(), cx));
+                            })
+                            .icon("refresh-cw"),
+                        );
+                    } else {
+                        let s_c = s_ctx_conn.clone();
+                        let cid_c = cid_ctx_conn.clone();
+                        items.push(
+                            ContextMenuItem::new("conn-ctx-conn", "Connect", move |_, cx| {
+                                s_c.update(cx, |s, cx| s.connect_connection(cid_c.clone(), cx));
+                            })
+                            .icon("plug"),
+                        );
+                    }
+                    let q_cb = on_q_ctx.clone();
+                    let q_cid = cid_ctx_q.clone();
+                    let q_db = conn_db_ctx.clone();
+                    items.push(
+                        ContextMenuItem::new("conn-ctx-q", "New Query", move |w, cx| {
+                            q_cb(q_cid.clone(), q_db.clone(), w, cx);
+                        })
+                        .icon("terminal"),
+                    );
+                    let s_e = s_ctx_edit.clone();
+                    let cfg_e = conn_for_ctx_edit.clone();
+                    items.push(
+                        ContextMenuItem::new("conn-ctx-edit", "Edit Connection", move |_, cx| {
+                            s_e.update(cx, |s, cx| {
+                                s.active_modal =
+                                    ActiveModal::Connection(Some(Box::new(cfg_e.clone())));
+                                cx.notify();
+                            });
+                        })
+                        .icon("pencil")
+                        .divider_before(),
+                    );
+                    let s_del = s_ctx_del.clone();
+                    let cid_del = cid_ctx_del.clone();
+                    items.push(
+                        ContextMenuItem::new("conn-ctx-del", "Delete Connection", move |_, cx| {
+                            s_del.update(cx, |s, cx| s.delete_connection(&cid_del, cx));
+                        })
+                        .icon("trash-2")
+                        .danger(true),
+                    );
+                    let pos = ev.position;
+                    context_menu_store(cx).update(cx, |m, cx| m.show(pos, items, cx));
+                    cx.stop_propagation();
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("conn-row-{}", conn.id)))
@@ -190,13 +322,20 @@ pub fn render_sidebar(
                                 }
                             });
                         })
-                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().flex_shrink_0().bg(status_dot))
+                        .child(
+                            div()
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(status_dot),
+                        )
                         .child(Badge::new(conn.engine.short_badge()).xs())
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .overflow_hidden()
+                                .truncate()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if is_connected {
@@ -208,75 +347,19 @@ pub fn render_sidebar(
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_0p5()
-                        .child(
-                            Button::icon_only(
-                                SharedString::from(format!("conn-q-{}", conn.id)),
-                                "terminal",
-                            )
-                            .size(ControlSize::Xs)
-                            .on_click(move |window, cx| {
-                                on_q(cid_query.clone(), conn_db.clone(), window, cx);
-                            }),
-                        )
-                        .when(is_connected, |el| {
-                            el.child(
-                                Button::icon_only(
-                                    SharedString::from(format!("conn-disc-{}", conn.id)),
-                                    "unplug",
-                                )
-                                .size(ControlSize::Xs)
-                                .on_click(move |_, cx| {
-                                    store_disc.update(cx, |s, cx| {
-                                        s.disconnect_connection(&cid_disc, cx);
-                                    });
-                                }),
-                            )
-                        })
-                        .child(
-                            Button::icon_only(
-                                SharedString::from(format!("conn-ref-{}", conn.id)),
-                                "refresh-cw",
-                            )
-                            .size(ControlSize::Xs)
-                            .on_click(move |_, cx| {
-                                store_refresh.update(cx, |s, cx| {
-                                    s.refresh_schema(cid_refresh.clone(), cx);
-                                });
-                            }),
-                        )
-                        .child(
-                            Button::icon_only(
-                                SharedString::from(format!("conn-edit-{}", conn.id)),
-                                "pencil",
-                            )
-                            .size(ControlSize::Xs)
-                            .on_click(move |_, cx| {
-                                store_edit.update(cx, |s, cx| {
-                                    s.active_modal =
-                                        ActiveModal::Connection(Some(Box::new(conn_for_edit.clone())));
-                                    cx.notify();
-                                });
-                            }),
-                        )
-                        .child(
-                            Button::icon_only(
-                                SharedString::from(format!("conn-del-{}", conn.id)),
-                                "trash-2",
-                            )
-                            .size(ControlSize::Xs)
-                            .on_click(move |_, cx| {
-                                store_del.update(cx, |s, cx| {
-                                    s.delete_connection(&cid_del, cx);
-                                });
-                            }),
-                        ),
+                    Button::icon_only(
+                        SharedString::from(format!("conn-q-{}", conn.id)),
+                        "terminal",
+                    )
+                    .size(ControlSize::Xs)
+                    .on_click(move |window, cx| {
+                        on_q(cid_query.clone(), conn_db.clone(), window, cx);
+                    }),
                 )
                 .into_any_element(),
         );
+
+        let _ = (store_edit, store_refresh, store_del, store_disc, cid_refresh, cid_del, cid_disc, conn_for_edit);
 
         if is_connected && is_expanded
             && let Some(tree) = schema_trees.get(&conn.id)
@@ -287,6 +370,7 @@ pub fn render_sidebar(
                 expanded: &expanded,
                 store: &store,
                 on_open_table: &on_open_table,
+                on_new_query: &on_new_query,
             };
             render_schema_nodes(&ctx, tree, 1, &mut rows);
         }
@@ -294,6 +378,7 @@ pub fn render_sidebar(
 
     let is_empty = rows.is_empty();
     let store_add = store.clone();
+    let store_hdr_add = store.clone();
 
     div()
         .w(px(width))
@@ -309,7 +394,20 @@ pub fn render_sidebar(
                 .p_2()
                 .border_b_1()
                 .border_color(c.border_subtle)
-                .child(filter_input.clone()),
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().flex_1().min_w_0().child(filter_input.clone()))
+                .child(
+                    Button::icon_only("sidebar-header-add", "plus")
+                        .size(ControlSize::Xs)
+                        .on_click(move |_, cx| {
+                            store_hdr_add.update(cx, |s, cx| {
+                                s.active_modal = ActiveModal::Connection(None);
+                                cx.notify();
+                            });
+                        }),
+                ),
         )
         .child(
             div()

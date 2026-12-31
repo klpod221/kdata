@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window,
@@ -10,6 +11,7 @@ use gpui::{
 use klpod221_ui::theme::Theme;
 use klpod221_ui::ui::badge::Badge;
 use klpod221_ui::ui::button::Button;
+use klpod221_ui::ui::form::empty_state;
 use klpod221_ui::ui::size::ControlSize;
 
 use crate::state::AppStoreHandle;
@@ -94,6 +96,7 @@ pub fn render_history_drawer(
                 ),
         )
         .child(if show_saved {
+            let is_empty = saved.is_empty();
             div()
                 .id("saved-scroll")
                 .flex_1()
@@ -103,6 +106,14 @@ pub fn render_history_drawer(
                 .flex()
                 .flex_col()
                 .gap_1p5()
+                .when(is_empty, |el| {
+                    el.child(empty_state(
+                        "save",
+                        "No saved queries",
+                        "Save snippets from the SQL Editor to reuse them here.",
+                        None,
+                    ))
+                })
                 .children(saved.into_iter().map(|q| {
                     let cb = on_reopen.clone();
                     let cid = q.connection_id.clone();
@@ -152,6 +163,7 @@ pub fn render_history_drawer(
                         )
                         .child(
                             div()
+                                .font_family("FiraCode Nerd Font")
                                 .text_xs()
                                 .text_color(c.text_muted)
                                 .overflow_hidden()
@@ -159,6 +171,7 @@ pub fn render_history_drawer(
                         )
                 }))
         } else {
+            let is_empty = entries.is_empty();
             div()
                 .id("hist-scroll")
                 .flex_1()
@@ -168,6 +181,14 @@ pub fn render_history_drawer(
                 .flex()
                 .flex_col()
                 .gap_1p5()
+                .when(is_empty, |el| {
+                    el.child(empty_state(
+                        "history",
+                        "No query history",
+                        "Queries you run will appear here for quick recall.",
+                        None,
+                    ))
+                })
                 .children(entries.into_iter().map(|entry| {
                     let cb = on_reopen.clone();
                     let cid = entry.connection_id.clone();
@@ -214,6 +235,7 @@ pub fn render_history_drawer(
                         )
                         .child(
                             div()
+                                .font_family("FiraCode Nerd Font")
                                 .text_xs()
                                 .text_color(if has_err {
                                     c.btn_danger_text

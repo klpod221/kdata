@@ -571,15 +571,18 @@ impl Render for TableTab {
 
         let ddl_modal = self.ddl_text.clone().map(|ddl| {
             let ddl_copy = ddl.clone();
-            let body = div()
-                .p_2()
-                .rounded_md()
-                .bg(c.bg_tertiary)
-                .border_1()
-                .border_color(c.border_subtle)
-                .text_xs()
-                .text_color(c.text_primary)
-                .child(ddl);
+            let body = div().p_5().child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .bg(c.bg_tertiary)
+                    .border_1()
+                    .border_color(c.border_subtle)
+                    .font_family("FiraCode Nerd Font")
+                    .text_xs()
+                    .text_color(c.text_primary)
+                    .child(ddl),
+            );
             let footer = div()
                 .w_full()
                 .flex()
@@ -613,16 +616,18 @@ impl Render for TableTab {
         let preview_modal = self.show_preview_sql.then(|| {
             let stmts = generate_mutation_sql(self.engine, &self.target, &self.staged);
             let body = div()
+                .p_5()
                 .flex()
                 .flex_col()
-                .gap_1p5()
+                .gap_2()
                 .children(stmts.into_iter().map(|s| {
                     div()
-                        .p_2()
+                        .p_2p5()
                         .rounded_md()
                         .bg(c.bg_tertiary)
                         .border_1()
                         .border_color(c.border_subtle)
+                        .font_family("FiraCode Nerd Font")
                         .text_xs()
                         .text_color(c.text_primary)
                         .child(s)
@@ -770,39 +775,6 @@ impl Render for TableTab {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(pending_count > 0, |el| {
-                                el.child(Badge::new(format!("{pending_count} pending")).xs())
-                                    .child(
-                                        Button::new("tbl-prev-sql", "Preview SQL")
-                                            .size(ControlSize::Xs)
-                                            .on_click(move |_, cx| {
-                                                self_prev.update(cx, |t, cx| {
-                                                    t.show_preview_sql = true;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("tbl-commit", "Commit")
-                                            .size(ControlSize::Xs)
-                                            .primary()
-                                            .on_click(move |_, cx| {
-                                                self_commit.update(cx, |t, cx| t.commit_staged(cx));
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("tbl-revert", "Revert")
-                                            .size(ControlSize::Xs)
-                                            .ghost()
-                                            .on_click(move |_, cx| {
-                                                self_revert.update(cx, |t, cx| {
-                                                    t.staged.clear();
-                                                    t.reload(cx);
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                            })
                             .child(
                                 div()
                                     .text_xs()
@@ -822,6 +794,69 @@ impl Render for TableTab {
                             ),
                     ),
             )
+            .when(pending_count > 0, |el| {
+                el.child(
+                    div()
+                        .h(px(34.0))
+                        .min_h(px(34.0))
+                        .px_3()
+                        .bg(c.accent_bg)
+                        .border_b_1()
+                        .border_color(c.accent_border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Badge::new(format!("{pending_count} unsaved")).accent())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c.text_secondary)
+                                        .child("Pending inline changes ready to commit."),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("tbl-prev-sql", "Preview SQL")
+                                        .size(ControlSize::Xs)
+                                        .on_click(move |_, cx| {
+                                            self_prev.update(cx, |t, cx| {
+                                                t.show_preview_sql = true;
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("tbl-revert", "Revert")
+                                        .size(ControlSize::Xs)
+                                        .ghost()
+                                        .on_click(move |_, cx| {
+                                            self_revert.update(cx, |t, cx| {
+                                                t.staged.clear();
+                                                t.reload(cx);
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("tbl-commit", "Commit")
+                                        .size(ControlSize::Xs)
+                                        .primary()
+                                        .on_click(move |_, cx| {
+                                            self_commit.update(cx, |t, cx| t.commit_staged(cx));
+                                        }),
+                                ),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()

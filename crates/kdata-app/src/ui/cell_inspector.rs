@@ -65,6 +65,9 @@ pub fn render_cell_inspector(
     let is_null = raw_opt.is_none();
     let copy_val = display.clone();
 
+    let raw_len = raw_opt
+        .as_ref()
+        .map(|s| format!("{} chars · {} B", s.chars().count(), s.len()));
     let fk_section = match (&cell.fk, &raw_opt, on_jump_fk) {
         (Some(fk), Some(val), Some(cb)) => {
             let fk_c = fk.clone();
@@ -142,6 +145,7 @@ pub fn render_cell_inspector(
                                     ));
                                 }),
                         )
+                        .when_some(raw_len, |el, info| el.child(Badge::new(info).xs()))
                         .when_some(fk_section, |el, btn| el.child(btn)),
                 )
                 .child(
@@ -167,6 +171,7 @@ pub fn render_cell_inspector(
                                 .bg(c.bg_tertiary)
                                 .border_1()
                                 .border_color(c.border_subtle)
+                                .font_family("FiraCode Nerd Font")
                                 .text_xs()
                                 .text_color(if is_null { c.text_dim } else { c.text_primary })
                                 .overflow_hidden()
@@ -193,6 +198,7 @@ pub fn render_cell_inspector(
                                     .bg(c.bg_tertiary)
                                     .border_1()
                                     .border_color(c.border_subtle)
+                                    .font_family("FiraCode Nerd Font")
                                     .text_xs()
                                     .text_color(c.text_secondary)
                                     .child(hint),
@@ -219,6 +225,7 @@ pub fn render_cell_inspector(
                                     .bg(c.bg_tertiary)
                                     .border_1()
                                     .border_color(c.border_subtle)
+                                    .font_family("FiraCode Nerd Font")
                                     .text_xs()
                                     .text_color(c.text_muted)
                                     .child(h),

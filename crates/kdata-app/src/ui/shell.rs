@@ -13,6 +13,7 @@ use gpui::{
 use kdata_core::models::{TableTarget, WorkspaceTabRecord};
 use klpod221_ui::theme::Theme;
 use klpod221_ui::ui::button::Button;
+use klpod221_ui::ui::context_menu::{context_menu_store, render_context_menu_overlay};
 use klpod221_ui::ui::kbd::Kbd;
 use klpod221_ui::ui::resize_handle::ResizeHandle;
 use klpod221_ui::ui::size::ControlSize;
@@ -74,8 +75,10 @@ pub struct AppShell {
 }
 
 impl AppShell {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = AppStoreHandle::get(cx);
+        let ctx_menu = context_menu_store(cx);
+        cx.observe(&ctx_menu, |_, _, cx| cx.notify()).detach();
         cx.observe(&store, |this, store, cx| {
             let (modal, palette_open) = {
                 let s = store.read(cx);
@@ -158,7 +161,7 @@ impl AppShell {
         let saved_tabs = store.read(cx).metadata.lock().load_workspace_tabs().unwrap_or_default();
         for rec in saved_tabs {
             if rec.kind == "query" {
-                shell.open_query_tab_no_persist(rec, _window, cx);
+                shell.open_query_tab_no_persist(rec, window, cx);
             }
         }
         shell
@@ -368,7 +371,7 @@ impl AppShell {
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Theme::active(cx).colors;
         let store = AppStoreHandle::get(cx);
         let (sidebar_open, sidebar_width, show_history, status_text, active_count, toasts) = {
@@ -649,6 +652,9 @@ impl Render for AppShell {
                 el.child(render_toast_stack(&toasts, move |id, cx| {
                     store_dismiss.update(cx, |s, cx| s.dismiss_toast(id, cx));
                 }))
+            })
+            .when_some(render_context_menu_overlay(window, cx), |el, menu| {
+                el.child(menu)
             })
     }
 }
