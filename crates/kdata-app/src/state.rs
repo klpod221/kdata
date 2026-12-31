@@ -8,12 +8,12 @@ use gpui::{App, Context, Entity, Global};
 use kdata_core::driver::{connect_driver, DatabaseDriver};
 use kdata_core::models::{
     AppSettings, ConnectionConfig, ConnectionSecret, QueryHistoryEntry, SavedQuery, SchemaNode,
-    ServerInfo,
+    ServerInfo, DEFAULT_ACCENT_HEX_DARK, DEFAULT_ACCENT_HEX_LIGHT,
 };
 use kdata_core::storage::MetadataStore;
 use kdata_core::vault::CredentialVault;
 use klpod221_core::updater::{check_github_latest, UpdateInfo};
-use klpod221_gpui::TokioRuntime;
+use klpod221_gpui::{apply_theme, TokioRuntime};
 use klpod221_ui::ui::toast::{ToastKind, ToastMessage};
 use parking_lot::Mutex;
 
@@ -57,6 +57,7 @@ pub struct AppStore {
     pub active_modal: ActiveModal,
     pub show_history: bool,
     pub show_palette: bool,
+    pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub status_text: String,
     pub toasts: Vec<ToastMessage>,
@@ -92,6 +93,7 @@ impl AppStore {
             active_modal: ActiveModal::None,
             show_history: false,
             show_palette: false,
+            sidebar_open: true,
             sidebar_width: 260.0,
             status_text: "Ready".to_string(),
             toasts: Vec::new(),
@@ -128,6 +130,42 @@ impl AppStore {
             self.push_toast(ToastKind::Error, format!("Failed to save settings: {e}"), cx);
         }
         cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        let to_light = next.theme_mode != "light";
+        next.theme_mode = if to_light {
+            "light".to_string()
+        } else {
+            "dark".to_string()
+        };
+        if next.accent_hex == 0
+            || next.accent_hex == DEFAULT_ACCENT_HEX_DARK
+            || next.accent_hex == DEFAULT_ACCENT_HEX_LIGHT
+        {
+            next.accent_hex = if to_light {
+                DEFAULT_ACCENT_HEX_LIGHT
+            } else {
+                DEFAULT_ACCENT_HEX_DARK
+            };
+        }
+        let accent = next.accent_hex;
+        self.save_settings(next, cx);
+        apply_theme(cx, to_light, accent);
+    }
+
+    pub fn update_accent(&mut self, hex: u32, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        let is_light = next.theme_mode == "light";
+        next.accent_hex = hex;
+        self.save_settings(next, cx);
+        apply_theme(cx, is_light, hex);
     }
 
     pub fn upsert_connection(

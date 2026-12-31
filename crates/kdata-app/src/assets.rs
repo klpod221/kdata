@@ -9,19 +9,24 @@ use std::borrow::Cow;
 pub struct KDataAssets;
 
 pub const LOGO_SVG: &[u8] = include_bytes!("../../../assets/logo.svg");
+pub const LOGO_PNG: &[u8] = include_bytes!("../../../packaging/icons/kdata-256.png");
 
 impl AssetSource for KDataAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "images/logo.svg" {
-            return Ok(Some(Cow::Borrowed(LOGO_SVG)));
+        match path {
+            "images/logo.svg" => Ok(Some(Cow::Borrowed(LOGO_SVG))),
+            "images/logo_256.png" => Ok(Some(Cow::Borrowed(LOGO_PNG))),
+            _ => Ok(None),
         }
-        Ok(None)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        if "images/logo.svg".starts_with(path) {
-            return Ok(vec![SharedString::from("images/logo.svg")]);
+        let mut out = Vec::new();
+        for p in ["images/logo.svg", "images/logo_256.png"] {
+            if p.starts_with(path) {
+                out.push(SharedString::from(p));
+            }
         }
-        Ok(Vec::new())
+        Ok(out)
     }
 }

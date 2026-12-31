@@ -1,18 +1,19 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString,
-    Styled, Window,
+    div, img, px, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled,
+    Window,
 };
 use kdata_core::models::{TableTarget, WorkspaceTabRecord};
 use klpod221_ui::theme::Theme;
 use klpod221_ui::ui::button::Button;
-use klpod221_ui::ui::icon::icon;
+use klpod221_ui::ui::kbd::Kbd;
 use klpod221_ui::ui::resize_handle::ResizeHandle;
 use klpod221_ui::ui::size::ControlSize;
 use klpod221_ui::ui::status_bar::{StatusBar, StatusBarItem};
@@ -25,10 +26,10 @@ use crate::ui::command_palette::{CommandPalette, PaletteCallbacks};
 use crate::ui::connection_modal::ConnectionModal;
 use crate::ui::history_drawer::render_history_drawer;
 use crate::ui::query_tab::QueryTab;
-use crate::ui::settings_modal::render_settings_modal;
+use crate::ui::settings_modal::SettingsModal;
 use crate::ui::sidebar::render_sidebar;
 use crate::ui::table_tab::{TableTab, TableTabCallbacks};
-use crate::ui::top_bar::render_top_bar;
+use crate::ui::top_bar::{render_top_bar, TopBarCallbacks, TopBarTab};
 
 pub enum WorkspaceTab {
     Query(Entity<QueryTab>),
@@ -63,6 +64,7 @@ pub struct AppShell {
     tabs: Vec<WorkspaceTab>,
     active_tab_id: Option<String>,
     connection_modal: Option<Entity<ConnectionModal>>,
+    settings_modal: Option<Entity<SettingsModal>>,
     command_palette: Option<Entity<CommandPalette>>,
     last_modal_sig: ActiveModal,
     last_palette_open: bool,
@@ -81,11 +83,17 @@ impl AppShell {
             };
             if modal != this.last_modal_sig {
                 this.last_modal_sig = modal.clone();
-                this.connection_modal = match modal {
+                this.connection_modal = match &modal {
                     ActiveModal::Connection(cfg) => {
+                        let cfg = cfg.clone();
                         Some(cx.new(|cx| ConnectionModal::new(cfg.map(|b| *b), cx)))
                     }
                     _ => None,
+                };
+                this.settings_modal = if matches!(modal, ActiveModal::Settings) {
+                    Some(cx.new(SettingsModal::new))
+                } else {
+                    None
                 };
             }
             if palette_open != this.last_palette_open {
@@ -139,6 +147,7 @@ impl AppShell {
             tabs: Vec::new(),
             active_tab_id: None,
             connection_modal: None,
+            settings_modal: None,
             command_palette: None,
             last_modal_sig: ActiveModal::None,
             last_palette_open: false,
@@ -362,12 +371,12 @@ impl Render for AppShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Theme::active(cx).colors;
         let store = AppStoreHandle::get(cx);
-        let (sidebar_width, show_history, active_modal, status_text, active_count, toasts) = {
+        let (sidebar_open, sidebar_width, show_history, status_text, active_count, toasts) = {
             let s = store.read(cx);
             (
+                s.sidebar_open,
                 s.sidebar_width,
                 s.show_history,
-                s.active_modal.clone(),
                 s.status_text.clone(),
                 s.active_drivers.len(),
                 s.toasts.clone(),
@@ -375,32 +384,65 @@ impl Render for AppShell {
         };
 
         let shell_for_new_q = cx.entity().clone();
+        let shell_for_sel = cx.entity().clone();
+        let shell_for_cls = cx.entity().clone();
         let shell_for_tbl = cx.entity().clone();
         let shell_for_sb_q = cx.entity().clone();
         let shell_for_hist = cx.entity().clone();
         let shell_for_welcome_q = cx.entity().clone();
         let store_welcome_conn = store.clone();
 
+        let active_tab_id = self.active_tab_id.clone();
+        let topbar_tabs: Vec<TopBarTab> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let id = tab.id(cx);
+                let active = active_tab_id.as_deref() == Some(id.as_str());
+                TopBarTab {
+                    id,
+                    title: tab.title(cx),
+                    icon_name: tab.icon_name(),
+                    active,
+                }
+            })
+            .collect();
+
         let top_bar = render_top_bar(
+            sidebar_open,
             show_history,
-            move |window, cx| {
-                let first_conn = AppStoreHandle::get(cx)
-                    .read(cx)
-                    .active_drivers
-                    .keys()
-                    .next()
-                    .cloned()
-                    .or_else(|| {
-                        AppStoreHandle::get(cx)
-                            .read(cx)
-                            .connections
-                            .first()
-                            .map(|c| c.id.clone())
-                    })
-                    .unwrap_or_default();
-                shell_for_new_q.update(cx, |shell, cx| {
-                    shell.open_query_tab(first_conn, String::new(), String::new(), window, cx);
-                });
+            topbar_tabs,
+            TopBarCallbacks {
+                on_select_tab: Rc::new(move |tid, _window, cx| {
+                    shell_for_sel.update(cx, |shell, cx| {
+                        shell.active_tab_id = Some(tid);
+                        cx.notify();
+                    });
+                }),
+                on_close_tab: Rc::new(move |tid, _window, cx| {
+                    shell_for_cls.update(cx, |shell, cx| {
+                        shell.close_tab(&tid, cx);
+                    });
+                }),
+                on_new_query: Rc::new(move |window, cx| {
+                    let first_conn = AppStoreHandle::get(cx)
+                        .read(cx)
+                        .active_drivers
+                        .keys()
+                        .next()
+                        .cloned()
+                        .or_else(|| {
+                            AppStoreHandle::get(cx)
+                                .read(cx)
+                                .connections
+                                .first()
+                                .map(|c| c.id.clone())
+                        })
+                        .unwrap_or_default();
+                    shell_for_new_q.update(cx, |shell, cx| {
+                        shell.open_query_tab(first_conn, String::new(), String::new(), window, cx);
+                    });
+                }),
             },
             cx,
         );
@@ -421,78 +463,6 @@ impl Render for AppShell {
             cx,
         );
 
-        let active_tab_id = self.active_tab_id.clone();
-        let tab_bar = div()
-            .h(px(34.0))
-            .min_h(px(34.0))
-            .w_full()
-            .bg(c.bg_secondary)
-            .border_b_1()
-            .border_color(c.border_subtle)
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .children(self.tabs.iter().map(|tab| {
-                let tid = tab.id(cx);
-                let title = tab.title(cx);
-                let icon_name = tab.icon_name();
-                let is_active = active_tab_id.as_deref() == Some(tid.as_str());
-                let tid_select = tid.clone();
-                let tid_close = tid.clone();
-                let shell_sel = cx.entity().clone();
-                let shell_cls = cx.entity().clone();
-
-                div()
-                    .id(SharedString::from(format!("ws-tab-{tid}")))
-                    .h_full()
-                    .px_3()
-                    .border_r_1()
-                    .border_color(c.border_subtle)
-                    .bg(if is_active { c.bg_primary } else { c.bg_secondary })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        shell_sel.update(cx, |shell, cx| {
-                            shell.active_tab_id = Some(tid_select.clone());
-                            cx.notify();
-                        });
-                    })
-                    .child(icon(
-                        icon_name,
-                        12.0,
-                        if is_active { c.accent } else { c.text_muted },
-                    ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(if is_active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if is_active {
-                                c.text_primary
-                            } else {
-                                c.text_secondary
-                            })
-                            .child(title),
-                    )
-                    .child(
-                        Button::icon_only(
-                            SharedString::from(format!("ws-tab-x-{tid}")),
-                            "x",
-                        )
-                        .size(ControlSize::Xs)
-                        .on_click(move |_, cx| {
-                            shell_cls.update(cx, |shell, cx| {
-                                shell.close_tab(&tid_close, cx);
-                            });
-                        }),
-                    )
-            }));
-
         let active_content = active_tab_id.as_deref().and_then(|aid| {
             self.tabs.iter().find(|t| t.id(cx) == aid)
         });
@@ -505,7 +475,6 @@ impl Render for AppShell {
             .flex()
             .flex_col()
             .bg(c.bg_primary)
-            .when(!self.tabs.is_empty(), |el| el.child(tab_bar))
             .child(match active_content {
                 Some(WorkspaceTab::Query(q)) => div()
                     .flex_1()
@@ -529,7 +498,7 @@ impl Render for AppShell {
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child(icon("database", 42.0, c.accent))
+                    .child(img("images/logo_256.png").size(px(56.0)))
                     .child(
                         div()
                             .text_lg()
@@ -541,7 +510,7 @@ impl Render for AppShell {
                         div()
                             .text_xs()
                             .text_color(c.text_muted)
-                            .child("Connect to SQLite or PostgreSQL, browse schemas, and run queries at native speed."),
+                            .child("Connect to SQLite, PostgreSQL, MySQL, MSSQL, Redis, or MongoDB and run queries at native speed."),
                     )
                     .child(
                         div()
@@ -577,6 +546,39 @@ impl Render for AppShell {
                                         });
                                     }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .mt_3()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .text_xs()
+                            .text_color(c.text_dim)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(Kbd::new("Ctrl+K"))
+                                    .child("Command Palette"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(Kbd::new("Ctrl+N"))
+                                    .child("New Query"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(Kbd::new("Ctrl+Enter"))
+                                    .child("Run"),
+                            ),
                     ),
             });
 
@@ -611,14 +613,15 @@ impl Render for AppShell {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .child(sidebar)
-                    .child(
-                        ResizeHandle::vertical("sidebar-resize")
-                            .active(self.resizing_sidebar)
-                            .on_mouse_down(cx.listener(|this, _, _, _| {
-                                this.resizing_sidebar = true;
-                            })),
-                    )
+                    .when(sidebar_open, |el| {
+                        el.child(sidebar).child(
+                            ResizeHandle::vertical("sidebar-resize")
+                                .active(self.resizing_sidebar)
+                                .on_mouse_down(cx.listener(|this, _, _, _| {
+                                    this.resizing_sidebar = true;
+                                })),
+                        )
+                    })
                     .child(workspace_area)
                     .when(show_history, |el| {
                         el.child(render_history_drawer(
@@ -641,9 +644,7 @@ impl Render for AppShell {
             .child(status_bar)
             .when_some(self.command_palette.clone(), |el, pal| el.child(pal))
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal))
-            .when(matches!(active_modal, ActiveModal::Settings), |el| {
-                el.child(render_settings_modal(cx))
-            })
+            .when_some(self.settings_modal.clone(), |el, modal| el.child(modal))
             .when(!toasts.is_empty(), |el| {
                 el.child(render_toast_stack(&toasts, move |id, cx| {
                     store_dismiss.update(cx, |s, cx| s.dismiss_toast(id, cx));

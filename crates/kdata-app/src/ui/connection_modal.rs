@@ -14,8 +14,8 @@ use kdata_core::models::{
 };
 use kdata_core::uri::parse_connection_uri;
 use klpod221_ui::theme::Theme;
-use klpod221_ui::ui::badge::Badge;
 use klpod221_ui::ui::button::Button;
+use klpod221_ui::ui::form::toggle_switch;
 use klpod221_ui::ui::modal::Modal;
 use klpod221_ui::ui::size::ControlSize;
 use klpod221_ui::ui::text_input::TextInput;
@@ -492,14 +492,20 @@ impl Render for ConnectionModal {
         let key_input_for_pick = self.ssh_key_input.clone();
 
         let body = div()
+            .p_5()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(
                 div()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(c.bg_secondary)
+                    .border_1()
+                    .border_color(c.border_subtle)
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_1p5()
                     .child(
                         div()
                             .text_xs()
@@ -526,7 +532,7 @@ impl Render for ConnectionModal {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_1p5()
                     .child(
                         div()
                             .text_xs()
@@ -534,26 +540,7 @@ impl Render for ConnectionModal {
                             .text_color(c.text_secondary)
                             .child("Engine"),
                     )
-                    .child(div().flex().flex_wrap().gap_1p5().children(engine_buttons))
-                    .when(!engine.is_implemented(), |el| {
-                        el.child(
-                            div()
-                                .mt_1()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(Badge::new("ROADMAP").xs())
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c.text_muted)
-                                        .child(format!(
-                                            "{} driver is scheduled on ROADMAP.md (v0.3.0).",
-                                            engine.label()
-                                        )),
-                                ),
-                        )
-                    }),
+                    .child(div().flex().flex_wrap().gap_1p5().children(engine_buttons)),
             )
             .child(field_row("Connection Name", self.name_input.clone(), cx))
             .when(is_sqlite, |el| {
@@ -657,19 +644,26 @@ impl Render for ConnectionModal {
                                         .child("SSH Tunnel"),
                                 )
                                 .child(
-                                    Button::new(
-                                        "toggle-ssh",
-                                        if ssh_enabled { "Enabled" } else { "Disabled" },
-                                    )
-                                    .icon("shield")
-                                    .size(ControlSize::Xs)
-                                    .active(ssh_enabled)
-                                    .on_click(move |_, cx| {
-                                        ent_ssh_toggle.update(cx, |this, cx| {
-                                            this.ssh_enabled = !this.ssh_enabled;
-                                            cx.notify();
-                                        });
-                                    }),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(c.text_muted)
+                                                .child(if ssh_enabled { "Enabled" } else { "Disabled" }),
+                                        )
+                                        .child(toggle_switch(
+                                            "toggle-ssh",
+                                            ssh_enabled,
+                                            move |_, cx| {
+                                                ent_ssh_toggle.update(cx, |this, cx| {
+                                                    this.ssh_enabled = !this.ssh_enabled;
+                                                    cx.notify();
+                                                });
+                                            },
+                                        )),
                                 ),
                         )
                         .when(ssh_enabled, |el| {
@@ -781,19 +775,23 @@ impl Render for ConnectionModal {
                     .justify_between()
                     .child(div().flex().items_center().gap_1p5().children(env_buttons))
                     .child(
-                        Button::new(
-                            "toggle-ro",
-                            if read_only { "Read-Only: ON" } else { "Read-Only: OFF" },
-                        )
-                        .icon(if read_only { "lock" } else { "lock-keyhole" })
-                        .size(ControlSize::Xs)
-                        .active(read_only)
-                        .on_click(move |_, cx| {
-                            ent_ro.update(cx, |this, cx| {
-                                this.read_only = !this.read_only;
-                                cx.notify();
-                            });
-                        }),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c.text_secondary)
+                                    .child("Read-Only"),
+                            )
+                            .child(toggle_switch("toggle-ro", read_only, move |_, cx| {
+                                ent_ro.update(cx, |this, cx| {
+                                    this.read_only = !this.read_only;
+                                    cx.notify();
+                                });
+                            })),
                     ),
             )
             .when_some(self.test_status.clone(), |el, (ok, msg)| {
@@ -861,7 +859,7 @@ impl Render for ConnectionModal {
                     ),
             );
 
-        Modal::new(title, px(600.0), px(740.0), body)
+        Modal::new(title, px(620.0), px(720.0), body)
             .icon("database")
             .footer(footer)
             .on_close(move |_, cx| {
