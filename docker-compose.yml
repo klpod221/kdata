@@ -1,0 +1,118 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kdata-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: kdata
+      POSTGRES_PASSWORD: kdata123
+      POSTGRES_DB: kdata_demo
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./docker/init/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kdata -d kdata_demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mysql:
+    image: mysql:8.4
+    container_name: kdata-mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: kdata123
+      MYSQL_USER: kdata
+      MYSQL_PASSWORD: kdata123
+      MYSQL_DATABASE: kdata_demo
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/init/mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ukdata", "-pkdata123"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: kdata-mssql
+    restart: unless-stopped
+    ports:
+      - "1433:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "KData@123456!"
+      MSSQL_PID: Developer
+    volumes:
+      - mssql_data:/var/opt/mssql
+
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: kdata-mssql-init
+    depends_on:
+      - mssql
+    volumes:
+      - ./docker/init/mssql:/init:ro
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        echo "Waiting for MSSQL to accept connections..."
+        for i in $(seq 1 30); do
+          /opt/mssql-tools18/bin/sqlcmd -S mssql -U sa -P 'KData@123456!' -C -Q "SELECT 1" >/dev/null 2>&1 && break
+          sleep 2
+        done
+        /opt/mssql-tools18/bin/sqlcmd -S mssql -U sa -P 'KData@123456!' -C -i /init/01-seed.sql
+        echo "MSSQL seed complete."
+    restart: "no"
+
+  redis:
+    image: redis:7-alpine
+    container_name: kdata-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-init:
+    image: redis:7-alpine
+    container_name: kdata-redis-init
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./docker/init/redis:/init:ro
+    entrypoint: ["sh", "/init/seed.sh"]
+    restart: "no"
+
+  mongodb:
+    image: mongo:7
+    container_name: kdata-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: kdata
+      MONGO_INITDB_ROOT_PASSWORD: kdata123
+      MONGO_INITDB_DATABASE: kdata_demo
+    volumes:
+      - mongo_data:/data/db
+      - ./docker/init/mongo:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  pg_data:
+  mysql_data:
+  mssql_data:
+  redis_data:
+  mongo_data:
